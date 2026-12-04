@@ -1,0 +1,7 @@
+# actionlint configuration, loaded automatically from .github/actionlint.yaml.
+# `cyo-staging` is the custom label of the homelab self-hosted runner that runs the
+# staging migration and E2E workflows (ADR-032 Amendment B2). Declaring it here keeps
+# actionlint from rejecting it as an unknown label; it grants no access to the runner.
+self-hosted-runner:
+  labels:
+    - cyo-staging
