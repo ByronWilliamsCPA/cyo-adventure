@@ -557,7 +557,13 @@ enabled = true
 # `supabase config push --project-ref <ref>` looks up the [remotes.*] block whose `project_id`
 # matches that ref (`GetRemoteByProjectRef`), merges it OVER everything above, and pushes the
 # result. A ref with no matching block gets the base config unchanged, which for `site_url` would
-# mean pushing localhost to a live project; both live refs are therefore declared below.
+# mean pushing localhost to a live project; every ref that is pushed to is therefore declared below.
+#
+# Staging has no block here. Staging is the self-hosted Supabase stack from ADR-032, not a Cloud
+# project, so there is no project ref to match and nothing pushes config to it: its Auth settings
+# are GOTRUE_* environment variables in homelab-infra (services/cyo-supabase), mapped key by key in
+# docs/guides/supabase-self-hosted-auth-config.md. The former staging ref belonged to a Cloud
+# project that has not resolved since 2026-10-18. Production is the only remote left below.
 #
 # Keep these blocks minimal. Everything except the two URL fields is identical across
 # environments and belongs in the base [auth] block, so that hardening it once hardens it
@@ -567,10 +573,8 @@ enabled = true
 # does not expand env vars here, so it cannot be sourced from SUPABASE_PROJECT_ID. That is not a
 # secret leak. A project ref is the public hostname the browser already talks to
 # (`https://<ref>.supabase.co`), and each environment ships its own ref to every visitor in the
-# frontend bundle as VITE_SUPABASE_URL. Production's ref is additionally committed elsewhere in
-# this repo; staging's ref is first committed here, which changes nothing about its exposure but
-# is worth stating accurately rather than claiming prior disclosure it does not have. Access
-# still requires SUPABASE_ACCESS_TOKEN, which stays in the GitHub Environment secrets.
+# frontend bundle as VITE_SUPABASE_URL. Access still requires SUPABASE_ACCESS_TOKEN, which stays
+# in the GitHub Environment secrets.
 #
 # #EDGE: external resources: that `^[a-z]{20}$` pattern accepts no digits, yet Supabase project
 # refs are not guaranteed to be twenty lowercase letters. A future project whose ref contains a
@@ -579,16 +583,6 @@ enabled = true
 # #VERIFY: if either project is ever re-provisioned, check the new ref against that pattern BEFORE
 # pointing a workflow at it, and confirm the "Loading config override" assertion in
 # .github/workflows/supabase-*.yml still fires on the first run.
-
-[remotes.staging]
-project_id = "lbhyjcykbamjtghcidgp"
-
-[remotes.staging.auth]
-site_url = "https://cyo-staging.williamshome.family"
-additional_redirect_urls = [
-  "https://cyo-staging.williamshome.family/**",
-  "https://cyo-dev.williamshome.family/**",
-]
 
 [remotes.production]
 project_id = "cvrnaydpzijtszfbsraq"
