@@ -28,7 +28,13 @@ tags:
 > than Kong, and the image set is recorded. See
 > [Amendment (2026-10-19)](#amendment-2026-10-19-placement-hostname-and-exposure); the text above
 > is left as originally ratified and carries inline pointers where it is superseded.
-> **Date**: 2026-09-21
+> **Amended (2026-12-03)**: by owner decisions recorded after the stack build. Exposure is
+> LAN-only with migrations and the staging E2E on a restricted, ephemeral self-hosted runner,
+> GoTrue signs asymmetric JWTs under a fixed issuer, the backend and worker reach Supavisor over
+> a dedicated external Docker network, and dev and staging both repoint at this stack. See
+> [Amendment (2026-12-03)](#amendment-2026-12-03-owner-decisions-on-exposure-runner-jwt-and-network).
+> **Date**: 2026-09-21 (authored; merged to `main` 2026-10-31 in PR #836; amended 2026-10-19 and
+> 2026-12-03)
 > **Amends**: [ADR-009](./adr-009-supabase-platform.md) (Decision point 9, "Environments and plan
 > tiers": the free-plan staging Supabase project and the "homelab remains the dev/family-staging
 > environment... no longer on the public product's path" framing are both superseded for the
@@ -133,7 +139,8 @@ backup script. Production remains on Supabase Cloud, untouched.**
    - **Internal only, never routed by Traefik**: Postgres, Supavisor, Studio, `postgres-meta`
      (Kong's `/pg/` route), and any admin or metrics endpoint. Studio, if run at all, is
      reached over the homelab network or a tunnel, not the public hostname.
-   - **Migrations (ratified 2026-10-02)**: `.github/workflows/supabase-staging.yml` runs
+   - **Migrations (ratified 2026-10-02; runner controls superseded 2026-12-03, see Amendment
+     B2)**: `.github/workflows/supabase-staging.yml` runs
      `supabase db push` from GitHub-hosted runners today, which against this stack would need
      Postgres reachable from the internet. Instead, the non-prod migration job runs on a
      self-hosted GitHub Actions runner on the homelab, so the database never needs a public
@@ -283,7 +290,9 @@ already exercises rather than building ahead of need.
 - ⚠️ A homelab self-hosted GitHub Actions runner is new infrastructure that executes workflow code
   with network access to the non-prod database. Mitigation: register it to this repository only,
   restrict it to the non-prod migration workflow by label, and never schedule it for
-  `pull_request` events from forks.
+  `pull_request` events from forks. **[Superseded 2026-12-03: a label does not restrict which
+  workflows may use a runner; the controls are an org runner group, ephemeral runners and a
+  protected Environment. See Amendment B2.]**
 - ⚠️ `container-images`' `source_tier` field gains a value (`vendor`) whose supply-chain posture
   differs from `primary`/`distroless` (an unmodified vendor image, not a hardened rebuild); this
   must be documented clearly in that repo so a future reader does not conflate the two meanings.
@@ -317,7 +326,7 @@ already exercises rather than building ahead of need.
    `.env`; a new backup image via one matrix entry in the existing `dhi-build.yml` pattern,
    writing to its own non-prod R2 bucket (Decision point 4); and a self-hosted GitHub Actions
    runner for the non-prod migration job (see Follow-on work, `UW-A60`).
-3. **CYO_Adventure** (this repo, separate branch, after the stack exists): new Infisical/env
+3. **`cyo-adventure`** (this repo, separate branch, after the stack exists): new Infisical/env
    entries for `DATABASE_URL`, `WORKER_DATABASE_URL` (via the new stack's Supavisor session-mode
    pooler, keeping `CYO_ADVENTURE_DATABASE_DISABLE_PREPARED_CACHE`), `OIDC_ISSUER`/
    `OIDC_JWKS_URL` (new GoTrue), `VITE_SUPABASE_URL`/`VITE_SUPABASE_ANON_KEY` (new Envoy gateway; amended 2026-10-19, originally Kong);
@@ -350,7 +359,7 @@ already exercises rather than building ahead of need.
 
 - `homelab-infra`: bring the new stack up locally/on the homelab and verify GoTrue issues a valid
   JWT against a real Google OAuth round trip before this repo is repointed at it.
-- CYO_Adventure: the existing OIDC negative-token suite
+- `cyo-adventure`: the existing OIDC negative-token suite
   (`tests/unit/test_oidc_verification.py`) needs no change, since it tests Supabase-shaped JWTs
   generically. It is offline by design (an autouse fixture swaps the JWKS client for a fake and
   points the URL at `example.invalid`), so it proves nothing about the new stack and is NOT the
@@ -359,7 +368,7 @@ already exercises rather than building ahead of need.
   and confirm it serves a signing key, then sign in with a synthetic test account and
   call an authenticated backend endpoint (`GET /api/v1/me`) with the issued token, which proves
   the backend's `OIDC_ISSUER`/`OIDC_JWKS_URL` configuration accepts the new GoTrue end to end.
-- CYO_Adventure: `supabase/migrations/` applied clean, end to end, against the new stack's fresh
+- `cyo-adventure`: `supabase/migrations/` applied clean, end to end, against the new stack's fresh
   Postgres is the acceptance test for ADR-012's portability claim actually holding under a new
   target.
 - Burn-in: the new stack runs the combined dev/test workload for an owner-determined period before
@@ -427,18 +436,18 @@ already exercises rather than building ahead of need.
   `storage-api` works filesystem-only without extra config (Decision point 3), whether
   `imgproxy` v4 works with `storage-api` v1.81.0 (unverified; omit imgproxy if not), and whether
   Sign in with Apple accepts a host that is not publicly reachable (Amendment, A2).
-- **`UW-A61`** (CYO_Adventure, `now`, status `blocked` on `UW-A60` landing): wire the app at the
+- **`UW-A61`** (`cyo-adventure`, `now`, status `blocked` on `UW-A60` landing): wire the app at the
   new stack (env/Infisical entries, run migrations, register the new OAuth redirect URI in both
   developer consoles, move the non-prod leg of `supabase-staging.yml` onto the self-hosted
   runner, and remove its `supabase config push` step in favour of the `GOTRUE_*` environment
   mapping described in Components Affected, item 3). No application code changes; config and
   workflow only.
-- **`UW-A62`** (CYO_Adventure, `now`, status `decision`, owner: core-maintainer): ratify that
+- **`UW-A62`** (`cyo-adventure`, `now`, status `decision`, owner: core-maintainer): ratify that
   `scripts/backup_database.py` stays production-only and the new stack gets its own
   `homelab-infra`-owned backup sidecar (Decision point 4), rather than parameterizing the existing
   script for both targets. This was the design session's recommendation, not something the owner
   separately confirmed.
-- **`UW-A63`** (CYO_Adventure, `now`, status `blocked` on `UW-A59` through `UW-A62` landing and an
+- **`UW-A63`** (`cyo-adventure`, `now`, status `blocked` on `UW-A59` through `UW-A62` landing and an
   owner-determined burn-in period elapsing): decommission the old combined dev/test Supabase Cloud
   project once the new stack has run clean, freeing the second Cloud project slot. Deleting the
   Cloud project is irreversible, so each of the first four Success Criteria above must be met and
@@ -584,3 +593,94 @@ Published and publicly pullable: `postgrest`, `envoy`, `edge-runtime`, `postgres
   the staging CSP change and the two new open items (Apple, `imgproxy`).
 - **Not changed**: `UW-A62` (backup script split, still an unratified recommendation) and
   `UW-A63` (decommission, still blocked on `UW-A59` through `UW-A62`).
+
+## Amendment (2026-12-03): owner decisions on exposure, runner, JWT, and network
+
+The owner made the following decisions on 2026-12-03, after the `homelab-infra` stack build
+(Follow-on work, `UW-A60`). Where they conflict with the Decision text or Amendment
+(2026-10-19) above, this section governs; superseded passages carry inline pointers.
+
+### B1. Decision 1 stands: the full official stack, in `homelab-infra`
+
+The complete official Supabase self-host stack is deployed, not a reduced subset: Postgres 17,
+GoTrue, Supavisor, the Envoy gateway, Studio, PostgREST, Realtime, Storage, imgproxy,
+`postgres-meta` and edge-runtime. It lives in the `homelab-infra` repository at
+`services/cyo-supabase` (Amendment A1 stands). Nothing in the app calls most of these services;
+they run so that non-prod keeps the same shape as the official reference, as Decision 1 ratified.
+
+### B2. Exposure is LAN-only; migrations and the staging E2E run on a restricted self-hosted runner
+
+- **Names and DNS**: `supabase.williamshome.family` (API, `/auth/v1/` only) and
+  `supabase-studio.williamshome.family` (Studio behind Authentik). Both resolve through
+  split-horizon DNS overrides in OPNsense Unbound. No public DNS record and no public Pangolin
+  route exists for either (this confirms Amendment A2 and A3 and removes any residual reading of
+  Decision 2 as internet exposure).
+- **Runner**: `.github/workflows/supabase-staging.yml` (migrations) and
+  `.github/workflows/e2e-staging.yml` (the Playwright tier, which must reach the LAN-only URL)
+  both run on a self-hosted runner labelled `self-hosted, linux, cyo-staging` and are bound to
+  the `staging` GitHub Environment.
+- **A runner label does not restrict which workflows can use a runner.** Any workflow in a
+  repository that can reach the runner's group may request the label. This supersedes the
+  Trade-offs wording that restricted the runner "by label". The restrictions that do hold are:
+  1. an organization **runner group** limited to this repository and to the two workflow files
+     above (`restricted_to_workflows` with `selected_workflows`);
+  2. **ephemeral** runners, so no job inherits the workspace, credentials or tooling of a
+     previous one;
+  3. the **`staging` Environment** with required reviewers, so a run does not start without
+     approval and the staging secrets are released only to approved runs;
+  4. **no fork PR triggers**: both workflows trigger only on `push` to `main`,
+     `workflow_dispatch` and (E2E only) `schedule`, never `pull_request` or
+     `pull_request_target`;
+  5. a **firewall rule** that lets the runner reach only the Supavisor pooler port on the stack,
+     not Postgres directly, the gateway admin surface or other homelab hosts beyond what the
+     jobs need.
+- **TLS**: the self-hosted database has no TLS, so the migration job sets `PGSSLMODE=disable`.
+  This is acceptable only because the path is a firewalled LAN segment; it is not a pattern for
+  any route that leaves it.
+- **#CRITICAL**: the runner executes repository workflow code with network access to the
+  non-prod database. **#VERIFY**: the runner group lists exactly the two workflow files and this
+  repository; the runner registers with `--ephemeral`; the `staging` Environment shows required
+  reviewers; a workflow not on the list that requests `cyo-staging` is left queued.
+
+### B3. GoTrue signs asymmetric JWTs under a fixed issuer
+
+GoTrue signs ES256 or RS256 through `GOTRUE_JWT_KEYS` (a JWK set; the private key is a secret in
+Infisical, the public key is served at `/auth/v1/.well-known/jwks.json`), with
+`GOTRUE_JWT_ISSUER=https://supabase.williamshome.family/auth/v1`. The backend refuses HS256 by
+design (`oidc_allowed_algs` defaults to `RS256` and `ES256`, and HMAC algorithms are rejected at
+config load), so a shared-secret GoTrue default would not authenticate. The backend's
+`OIDC_ISSUER` is that same issuer string and `OIDC_JWKS_URL` is
+`<issuer>/.well-known/jwks.json`. The GoTrue admin client in `erasure.py` derives its base URL
+from `OIDC_ISSUER`, so it follows the new host with no code change.
+
+### B4. The backend and worker reach Supavisor over a dedicated external Docker network
+
+`cyo-adventure` and `cyo-adventure-staging` containers join a dedicated, shared **external**
+Docker network that also carries Supavisor, rather than going through the gateway or a published
+host port. The DSN user takes the Supavisor tenant form `<role>.<tenant>` (for example
+`cyo_api.<tenant>` and `cyo_worker.<tenant>`, with `<tenant>` a placeholder here); the exact
+tenant form is recorded in `services/cyo-supabase/RUNBOOK.md` in `homelab-infra`, which is
+authoritative. Session-mode pooling and `CYO_ADVENTURE_DATABASE_DISABLE_PREPARED_CACHE` are
+unchanged from Components Affected, item 3.
+
+### B5. Dev and staging both repoint; the cloud project is superseded
+
+Dev and staging both repoint at this one stack, as they shared one backend before
+(ADR-009 Decision point 9). The cloud staging project, ref `lbhyjcykbamjtghcidgp`, has not
+resolved (NXDOMAIN) since 2026-10-18, so it is superseded rather than migrated from. `UW-A63` (decommission) still applies, but
+whether the project still exists in the Supabase account (a dashboard check, since a dead
+hostname does not prove deletion) decides whether it is a deletion or a confirmation. The Google
+OAuth client held in that project's dashboard may no longer be readable from it; if it is not, a
+new non-prod Google OAuth client is created and wired as `GOTRUE_EXTERNAL_GOOGLE_*` (Components
+Affected, item 3).
+
+### B6. Ripple
+
+- **Staging workflow**: `supabase link` and `supabase config push` are removed; migrations use
+  `supabase db push --db-url "$STAGING_DB_URL"`. Auth settings live as `GOTRUE_*` environment in
+  `homelab-infra`; the key mapping is in
+  [`docs/guides/supabase-self-hosted-auth-config.md`](../../guides/supabase-self-hosted-auth-config.md).
+- **`supabase/config.toml`**: the `[remotes.staging]` block, which named the dead cloud ref, is
+  removed. `[remotes.production]` is unchanged.
+- **Not changed**: Decisions 3, 4 and 6, `UW-A62`, and the Apple clause status in the third
+  Success Criterion.
