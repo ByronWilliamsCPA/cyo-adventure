@@ -18,6 +18,12 @@ targeted. See
 `docs/superpowers/specs/2026-07-10-supabase-environments-pipeline-design.md` for the full
 design rationale; this document is the operational how-to.
 
+> **Staging has moved (ADR-032).** Staging no longer runs on a Supabase Cloud project: it runs
+> on the self-hosted stack, and `supabase-staging.yml` applies migrations with
+> `supabase db push --db-url` and no longer links a project or runs `config push`. Where this
+> document describes linking or `config push` for staging, read it as the production leg only.
+> See [Self-hosted Supabase Auth settings](supabase-self-hosted-auth-config.md).
+
 ## 1. Environment topology
 
 | Tier | Backing | Schema applied by |
