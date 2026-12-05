@@ -161,6 +161,7 @@ nav:
       - Configuration: guides/configuration.md
       - Usage: guides/usage.md
       - Supabase environments: guides/supabase-environments.md
+      - Self-hosted Supabase Auth settings: guides/supabase-self-hosted-auth-config.md
 
   - API Reference:
       - Overview: api-reference.md

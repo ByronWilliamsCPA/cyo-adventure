@@ -2,9 +2,10 @@
 # frontend (this repo does not build/ship that frontend itself; homelab-infra
 # does, on its own cadence, see trigger-image-build.yml). Scheduled + manual
 # only, never on every PR: it authenticates real seeded accounts and mints a
-# real device grant against the shared staging Supabase project (see
-# docs/testing/README.md for why dev and staging share one backend on the
-# Supabase free plan's two-project limit).
+# real device grant against the shared staging Supabase stack (see
+# docs/testing/README.md for why dev and staging share one backend). That stack
+# is the self-hosted one from ADR-032 and is reachable only on the LAN, so this
+# job runs on the homelab self-hosted runner, not a GitHub-hosted one.
 name: E2E (staging)
 
 on:
@@ -30,7 +31,16 @@ concurrency:
 jobs:
   e2e-staging:
     name: Playwright (e2e-staging tier)
-    runs-on: ubuntu-latest
+    # #CRITICAL: security: a self-hosted runner executes this repository's
+    # workflow code with LAN access. A runner LABEL does not restrict which
+    # workflows can use a runner; the org runner group (restricted_to_workflows
+    # with selected_workflows), ephemeral runners, the `staging` Environment's
+    # required reviewers and the runner firewall do (ADR-032 Amendment B2). This
+    # file has no pull_request trigger and must not gain one.
+    # #VERIFY: confirm the runner group lists this file and supabase-staging.yml
+    # only, and that a workflow not on the list requesting `cyo-staging` stays
+    # queued.
+    runs-on: [self-hosted, linux, cyo-staging]
     # Sized against the tier's unit arithmetic in
     # playwright.e2e-staging.config.ts: 28 timeout-bearing units x 30s = 840s
     # fully-hung first pass, plus checkout/npm ci/playwright install and the
@@ -58,11 +68,10 @@ jobs:
       E2E_STAGING_GUARDIAN_PASSWORD: ${{ secrets.E2E_STAGING_GUARDIAN_PASSWORD }}
       E2E_STAGING_ADMIN_PASSWORD: ${{ secrets.E2E_STAGING_ADMIN_PASSWORD }}
     steps:
-      - name: Harden the runner
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
-        with:
-          egress-policy: audit
-
+      # step-security/harden-runner is not used here: it targets GitHub-hosted
+      # runners and installs an agent that needs privileges an ephemeral
+      # self-hosted runner does not grant. Egress control for this job is the
+      # runner's firewall rule instead.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
