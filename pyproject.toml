@@ -1102,6 +1102,17 @@ ignore_names = [
 # Note: UV now recommends using [dependency-groups] instead of dev-dependencies
 # We use [project.optional-dependencies] for dev dependencies (PEP 621 standard)
 
+# Lock only for Python >= 3.11.5. The jupyter extra pulls in beautifulsoup4 ->
+# soupsieve, and every soupsieve release that fixes GHSA-6655-6qjp-jx7x,
+# GHSA-7g44-g9rc-x53w and GHSA-mmhr-3c5m-f64f (3.0.2 and later) requires
+# Python >= 3.11.5. Without this, uv keeps a second, vulnerable soupsieve 2.10
+# entry in uv.lock for Python 3.11.0 to 3.11.4, which OSV-Scanner reports even
+# though no supported CI interpreter resolves it. The package metadata
+# (requires-python) is unchanged.
+# #ASSUME: external-resource: nobody develops this repo on Python 3.11.0-3.11.4.
+# #VERIFY: `uv lock --check` passes and osv-scanner reports no soupsieve entry.
+environments = ["python_full_version >= '3.11.5'"]
+
 # =============================================================================
 # SUPPLY CHAIN SECURITY - Package Index Configuration
 # =============================================================================
