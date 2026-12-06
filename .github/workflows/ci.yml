@@ -422,12 +422,25 @@ jobs:
       # or backend-only PR pays a chromium+firefox+webkit download on every
       # run. On a hit, `install-deps` is a fast apt check: the apt libraries
       # are not preserved across ephemeral runners, but the browsers are.
+      #
+      # The key must carry the runner's OS release, not just `runner.os`
+      # (always "Linux"). Playwright's WebKit build is per-Ubuntu release
+      # (webkit-2370 for 24.04 links libicu74), but the cache directory name
+      # carries no OS. When `ubuntu-latest` moved from 24.04 to 26.04, a
+      # 24.04-era cache still hit, `install-deps` installed 26.04's libicu78,
+      # and every WebKit project failed with "libicudata.so.74: cannot open
+      # shared object file" while Chromium and Firefox passed. Keying on the
+      # release forces a fresh, matching download whenever the image changes.
+      - name: Detect runner OS release
+        id: os-release
+        run: echo "id=$(. /etc/os-release && echo "${ID}-${VERSION_ID}")" >> "$GITHUB_OUTPUT"
+
       - name: Cache Playwright browsers
         id: playwright-cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          key: playwright-cross-device-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
+          key: playwright-cross-device-${{ runner.os }}-${{ steps.os-release.outputs.id }}-${{ hashFiles('frontend/package-lock.json') }}
 
       - name: Install Playwright browsers (chromium + firefox + webkit)
         if: steps.playwright-cache.outputs.cache-hit != 'true'
