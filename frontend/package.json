@@ -39,7 +39,7 @@
     "idb": "^8.0.3",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "react-router": "^8.3.0",
+    "react-router": "^8.5.1",
     "xstate": "^5.32.1"
   },
   "devDependencies": {
@@ -84,6 +84,7 @@
       "eslint": "$eslint"
     },
     "minimatch@^10.2.6": "^11.0.1",
-    "glob": "^14.0.2"
+    "glob": "^14.0.2",
+    "cross-spawn": "^7.1.1"
   }
 }
