@@ -86,7 +86,10 @@ jobs:
         run: npm ci
 
       - name: Install Playwright browsers
-        run: npx playwright install --with-deps chromium
+        # No --with-deps: it calls sudo, and the self-hosted runner image has no sudo
+        # (homelab-infra services/cyo-github-runner). The browser's system libraries
+        # are baked into that image, so only the browser binary is downloaded here.
+        run: npx playwright install chromium
 
       - name: E2E (Playwright, staging tier)
         id: playwright

@@ -3,7 +3,9 @@
 # from ADR-032 (homelab-infra services/cyo-supabase), reachable only on the LAN, so
 # this job runs on the homelab self-hosted runner, not a GitHub-hosted one. The
 # connection string comes from the `staging` GitHub Environment secret
-# STAGING_DB_URL. Auth settings are no longer pushed from supabase/config.toml: they
+# STAGING_DB_URL, which must point at the Supavisor pooler by container hostname on
+# the runner's shared network: postgres://postgres.cyo-nonprod:<password>@cyo-supabase-pooler:5432/postgres
+# (tenant id after the dot; not a LAN IP or the published 54432 port). Auth settings are no longer pushed from supabase/config.toml: they
 # are GOTRUE_* environment in homelab-infra, mapped in
 # docs/guides/supabase-self-hosted-auth-config.md.
 name: Deploy Supabase Migrations (staging)
