@@ -1,6 +1,13 @@
-# Deploys the Supabase migration chain AND the project config to the STAGING
-# project on every merge to main that touches either. Secrets come from the
-# `staging` GitHub Environment (set up per docs/guides/supabase-environments.md).
+# Deploys the Supabase migration chain to the STAGING database on every merge to
+# main that touches supabase/migrations/. Staging is the self-hosted Supabase stack
+# from ADR-032 (homelab-infra services/cyo-supabase), reachable only on the LAN, so
+# this job runs on the homelab self-hosted runner, not a GitHub-hosted one. The
+# connection string comes from the `staging` GitHub Environment secret
+# STAGING_DB_URL, which must point at the Supavisor pooler by container hostname on
+# the runner's shared network: postgres://postgres.cyo-nonprod:<password>@cyo-supabase-pooler:5432/postgres
+# (tenant id after the dot; not a LAN IP or the published 54432 port). Auth settings are no longer pushed from supabase/config.toml: they
+# are GOTRUE_* environment in homelab-infra, mapped in
+# docs/guides/supabase-self-hosted-auth-config.md.
 name: Deploy Supabase Migrations (staging)
 
 on:
@@ -8,11 +15,9 @@ on:
     branches: [main]
     paths:
       - "supabase/migrations/**"
-      # config.toml must be in this filter or a config-only change would never
-      # deploy, which is the exact gap this workflow closed (issue #601).
-      # A config-only change still runs `db push`; with no new migrations that
-      # is a no-op, so the wider filter costs nothing.
-      - "supabase/config.toml"
+      # supabase/config.toml is deliberately NOT in this filter any more: staging
+      # no longer receives a config push (ADR-032), so a config-only change has
+      # nothing to deploy here and would only queue an approval for a no-op run.
   workflow_dispatch:
     inputs:
       include_all:
@@ -40,19 +45,34 @@ concurrency:
 jobs:
   deploy-staging:
     name: Push migrations to staging
-    runs-on: ubuntu-latest
+    # #CRITICAL: security: a self-hosted runner executes this repository's
+    # workflow code with network access to the staging database. A runner LABEL
+    # does not restrict which workflows can use a runner. The restrictions that
+    # hold are configured on GitHub, not here: an org runner group limited to
+    # this repository and to this workflow file (restricted_to_workflows with
+    # selected_workflows), EPHEMERAL runners, the `staging` Environment's
+    # required reviewers, a firewall that lets the runner reach only the
+    # Supavisor pooler port, and no pull_request triggers anywhere in this file.
+    # #VERIFY: ADR-032 Amendment B2. Before relying on this job, confirm the
+    # runner group lists exactly the two staging workflows and that a workflow
+    # not on the list requesting `cyo-staging` stays queued.
+    runs-on: [self-hosted, linux, cyo-staging]
     timeout-minutes: 10
     environment: staging
     env:
-      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
-      SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+      # Full libpq-style URL for the self-hosted Supavisor pooler, including the
+      # `<role>.<tenant>` user form (see services/cyo-supabase/RUNBOOK.md in
+      # homelab-infra). Secret in the `staging` Environment; never echoed.
+      STAGING_DB_URL: ${{ secrets.STAGING_DB_URL }}
+      # The self-hosted database has no TLS. Acceptable only because the path is a
+      # firewalled LAN segment (ADR-032 Amendment B2); never reuse this for a route
+      # that leaves it.
+      PGSSLMODE: disable
     steps:
-      - name: Harden the runner
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
-        with:
-          egress-policy: audit
-
+      # step-security/harden-runner is not used here: it targets GitHub-hosted
+      # runners and installs an agent that needs privileges an ephemeral
+      # self-hosted runner does not grant. Egress control for this job is the
+      # runner's firewall rule instead.
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -61,79 +81,26 @@ jobs:
         with:
           version: 2.109.1
 
-      - name: Link staging project
-        run: supabase link --project-ref "$SUPABASE_PROJECT_ID"
-
-      # #CRITICAL: security: this deploys supabase/config.toml's [auth] policy to
-      # the live project. `config push` diffs first and writes nothing when the
-      # remote already matches (a genuine no-op run logs "Remote <surface> config
-      # is up to date."; confirmed on run 30972610902), but for any table it DOES
-      # send it writes with defaults: keys omitted from config.toml are filled
-      # with the CLI's own defaults and asserted on the remote, so an omission
-      # means "overwrite with the default", not "leave alone". Removing a key
-      # from [auth] is therefore a live policy change, not a no-op (issue #622;
-      # the corrected model lives in docs/guides/supabase-environments.md).
-      # Blast radius covers site_url,
-      # uri_allow_list, the password floor, MFA, and the email confirmation and
-      # throttle settings.
-      # #VERIFY: --project-ref is REQUIRED, not redundant with `link`: it is the
-      # key the CLI matches against [remotes.*].project_id. Without the right
-      # ref, the base config (site_url = localhost) is what gets pushed. Confirm
-      # the run log's first line reads "Loading config override: [remotes.staging]";
-      # if that line is absent, the override did not match and the push used
-      # local dev values. --yes is required because the CLI prompts per service.
-      # That confirmation is asserted below rather than left to a human reading
-      # the log, because `config push` exits 0 either way.
-      # #CRITICAL: security: two controls guard this push, and they are not
-      # interchangeable. The pre-flight comparison below is PREVENTION: it
-      # refuses to invoke the CLI at all unless the ref this job is about to
-      # push to is the same ref [remotes.staging] declares, so a wrong or empty
-      # SUPABASE_PROJECT_ID never reaches a live project. The log assertion
-      # after the push is DETECTION only: by the time its line can be read the
-      # push has landed, so a miss there means an incident to restore from.
-      # Detection is kept as a second control because it also catches a CLI
-      # whose matching behaviour changes under a version bump, which the
-      # pre-flight check cannot see.
-      # #VERIFY: the pre-flight check is deliberately in this step rather than a
-      # step of its own, so it cannot be reordered away from the push it guards.
-      # It parses the TOML rather than grepping: a grep would match the ref
-      # inside a comment and wave through a config the CLI would reject.
-      # #VERIFY: `set -o pipefail` is load-bearing. The default shell is
-      # `bash -e`, which does not set it, so without this line a failing
-      # `config push` would be masked by tee's exit status.
-      - name: Push project config
+      # #CRITICAL: data integrity: this job must only ever write to the
+      # self-hosted staging database. An empty secret would make the CLI fall back
+      # to a linked or default target, and a copy-paste of a Supabase Cloud DSN
+      # (production's pooler) into this secret would migrate production outside the
+      # production workflow's reviewer gate. The check inspects the URL without
+      # printing it, because the URL carries a password.
+      # #VERIFY: this step runs before `db push` and exits non-zero on an empty URL
+      # or a host containing `supabase.co` (the glob also matches `supabase.com`).
+      - name: Check the staging database target
         run: |
-          set -o pipefail
-          expected=$(python3 <<'PY'
-          import tomllib
-
-          with open("supabase/config.toml", "rb") as fh:
-              print(tomllib.load(fh)["remotes"]["staging"]["project_id"])
-          PY
-          )
-          if [ -z "$SUPABASE_PROJECT_ID" ]; then
-            echo "::error::SUPABASE_PROJECT_ID is empty. Refusing to run config push:" \
-                 "the CLI would match no [remotes.*] block and send the base config" \
-                 "(site_url = http://localhost:5173) to whatever project is linked."
+          if [ -z "$STAGING_DB_URL" ]; then
+            echo "::error::STAGING_DB_URL is empty. Set it in the staging Environment secrets."
             exit 1
           fi
-          if [ "$SUPABASE_PROJECT_ID" != "$expected" ]; then
-            echo "::error::SUPABASE_PROJECT_ID does not match [remotes.staging].project_id" \
-                 "in supabase/config.toml. config push would have sent the base config" \
-                 "(site_url = http://localhost:5173) to a live project. Refusing to push." \
-                 "Reconcile the staging environment secret with config.toml before retrying."
-            exit 1
-          fi
-          supabase config push --project-ref "$SUPABASE_PROJECT_ID" --yes 2>&1 \
-            | tee "$RUNNER_TEMP/config-push.log"
-          if ! grep -qF 'Loading config override: [remotes.staging]' \
-              "$RUNNER_TEMP/config-push.log"; then
-            echo "::error::config push did not load [remotes.staging]; the base config" \
-                 "(site_url = http://localhost:5173) went out to this project instead." \
-                 "Restore from the pre-push snapshot per" \
-                 "docs/guides/supabase-environments.md section 4."
-            exit 1
-          fi
+          case "$STAGING_DB_URL" in
+            *supabase.co*)
+              echo "::error::STAGING_DB_URL points at a Supabase Cloud host. Staging is self-hosted (ADR-032); refusing to migrate a cloud database from this workflow."
+              exit 1
+              ;;
+          esac
 
       # `supabase db push` refuses a migration whose filename timestamp sorts
       # BEFORE the last one already applied remotely, because inserting into
@@ -173,7 +140,7 @@ jobs:
         run: |
           if [ "${INCLUDE_ALL}" = "true" ]; then
             echo "::warning::Repair run: applying out-of-order migrations with --include-all."
-            supabase db push --include-all
+            supabase db push --include-all --db-url "$STAGING_DB_URL"
           else
-            supabase db push
+            supabase db push --db-url "$STAGING_DB_URL"
           fi
