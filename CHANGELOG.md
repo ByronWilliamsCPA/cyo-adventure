@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- version list -->
 
+## [0.92.1] - 2026-12-08
+
+### Bug Fixes
+
+- **deps**: Clear main's OSV advisories and key the WebKit cache on the runner OS
+  ([#895](https://github.com/ByronWilliamsCPA/cyo-adventure/pull/895),
+  [`6e48056`](https://github.com/ByronWilliamsCPA/cyo-adventure/commit/6e48056940da2c00559f0483382ef26de3703c81))
+
+- **deps**: Update dependency tar to v8 [SECURITY]
+  ([#894](https://github.com/ByronWilliamsCPA/cyo-adventure/pull/894),
+  [`db5c4b4`](https://github.com/ByronWilliamsCPA/cyo-adventure/commit/db5c4b4a5b4544e77563a21d85b7a38cf101478c))
+
+
 ## [0.92.0] - 2026-11-08
 
 ### Bug Fixes
@@ -3815,6 +3828,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Safety dependency vulnerability scanning
 - Pre-commit hooks for security validation
 
+[0.92.1]: https://github.com/ByronWilliamsCPA/cyo-adventure/compare/v0.92.0...v0.92.1
 [0.92.0]: https://github.com/ByronWilliamsCPA/cyo-adventure/compare/v0.91.0...v0.92.0
 [0.91.0]: https://github.com/ByronWilliamsCPA/cyo-adventure/compare/v0.90.0...v0.91.0
 [0.90.0]: https://github.com/ByronWilliamsCPA/cyo-adventure/compare/v0.89.2...v0.90.0
