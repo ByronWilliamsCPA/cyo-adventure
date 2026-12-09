@@ -133,3 +133,54 @@ describe('runtime caching matchers are self-contained', () => {
     expect(rebuilt(matchArgs(`${HOST}/api/v1/me`, 'navigate'))).toBe(false)
   })
 })
+
+describe('api-cache cache key (per-session isolation)', () => {
+  /** The api-cache route's single cacheKeyWillBeUsed plugin. */
+  function cacheKeyFor(href: string, authorization: string | null): Promise<string> {
+    const apiRoute = RUNTIME_CACHING.find((route) => route.urlPattern === matchApi)
+    const plugin = apiRoute?.options?.plugins?.[0]
+    if (!plugin?.cacheKeyWillBeUsed) {
+      throw new TypeError('the api-cache route must carry a cacheKeyWillBeUsed plugin')
+    }
+    const headers = new Headers()
+    if (authorization !== null) {
+      headers.set('Authorization', authorization)
+    }
+    const request = { url: href, headers } as unknown as Request
+    return plugin.cacheKeyWillBeUsed({ request } as never) as Promise<string>
+  }
+
+  const URL_ME = `${HOST}/api/v1/me`
+
+  it('gives distinct sessions distinct cache entries for the same URL', async () => {
+    const guardian = await cacheKeyFor(URL_ME, 'Bearer guardian-token')
+    const child = await cacheKeyFor(URL_ME, 'Bearer child-token')
+    expect(guardian).not.toBe(child)
+  })
+
+  it('is stable for the same session, so a repeat read still hits its own entry', async () => {
+    const first = await cacheKeyFor(URL_ME, 'Bearer guardian-token')
+    const second = await cacheKeyFor(URL_ME, 'Bearer guardian-token')
+    expect(first).toBe(second)
+  })
+
+  it('never writes the raw bearer token into the cache key', async () => {
+    const key = await cacheKeyFor(URL_ME, 'Bearer super-secret-token')
+    expect(key).not.toContain('super-secret-token')
+    expect(key).not.toContain('Bearer')
+  })
+
+  it('keeps the original URL and appends a 64-hex SHA-256 _auth parameter', async () => {
+    const key = new URL(await cacheKeyFor(`${URL_ME}?x=1`, 'Bearer t'))
+    expect(`${key.origin}${key.pathname}`).toBe(URL_ME)
+    expect(key.searchParams.get('x')).toBe('1')
+    expect(key.searchParams.get('_auth')).toMatch(/^[0-9a-f]{64}$/)
+  })
+
+  it('treats a request with no Authorization header as its own (anonymous) bucket', async () => {
+    const anonymous = await cacheKeyFor(URL_ME, null)
+    const signedIn = await cacheKeyFor(URL_ME, 'Bearer t')
+    expect(anonymous).not.toBe(signedIn)
+    expect(new URL(anonymous).searchParams.get('_auth')).toMatch(/^[0-9a-f]{64}$/)
+  })
+})
