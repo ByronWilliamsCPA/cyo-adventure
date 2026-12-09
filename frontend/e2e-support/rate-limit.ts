@@ -91,7 +91,7 @@ let lastNavAt = 0
  * the idiom e2e-staging/support/auth.ts already uses: a name check would also
  * swallow an unrelated DOMException that happens to carry that name.
  */
-function rethrowUnlessTimeout(err: unknown): void {
+export function rethrowUnlessTimeout(err: unknown): void {
   if (err instanceof errors.TimeoutError) return
   throw err
 }

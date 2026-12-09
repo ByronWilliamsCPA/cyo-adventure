@@ -8,7 +8,7 @@ import {
   readPersistedGrantId,
   revokeDeviceGrantBackstop,
 } from './support/device-grant'
-import { removeDeviceFromConsole } from '../e2e-support/device-grant-ui'
+import { authorizeDeviceFromConsole, removeDeviceFromConsole } from '../e2e-support/device-grant-ui'
 import { gotoResilient, paceNavigation } from '../e2e-support/rate-limit'
 
 /**
@@ -61,20 +61,22 @@ test.describe('kid library via a real device grant on staging', () => {
     await gotoResilient(sharedPage, '/guardian')
     await unlockParentalGateIfPresent(sharedPage, 'guardian')
 
-    const setUp = sharedPage.getByRole('button', { name: 'Set up this device for your kids' })
-    const reauthorize = sharedPage.getByRole('button', { name: 'Re-authorize this device' })
-
-    // Armed BEFORE the click, not after the id is read: the POST can mint
-    // server-side and still leave this test with no id (the visibility
-    // assertion below can time out, or a device-grant 401 can clear the
-    // localStorage record first). From here on, teardown must report a leak
-    // even with nothing to revoke.
-    grantState.mintAttempted = true
-    if (await setUp.isVisible().catch(() => false)) {
-      await setUp.click()
-    } else {
-      await reauthorize.click()
-    }
+    // Waits for whichever CTA the console renders (first run or re-authorize),
+    // backing off and reloading if the rate limiter replaced it with an
+    // advisory. See authorizeDeviceFromConsole for why this is not an
+    // immediate isVisible() check.
+    await authorizeDeviceFromConsole(sharedPage, {
+      unlockGate: () => unlockParentalGateIfPresent(sharedPage, 'guardian'),
+      // Armed BEFORE the click, not after the id is read: the POST can mint
+      // server-side and still leave this test with no id (the visibility
+      // assertion below can time out, or a device-grant 401 can clear the
+      // localStorage record first). From here on, teardown must report a leak
+      // even with nothing to revoke. The helper calls this only once a grant
+      // button is present, immediately before clicking it.
+      onBeforeMint: () => {
+        grantState.mintAttempted = true
+      },
+    })
 
     await expect(sharedPage.getByRole('button', { name: 'Hand device to a child' })).toBeVisible()
     grantState.grantId = await readPersistedGrantId(sharedPage)
