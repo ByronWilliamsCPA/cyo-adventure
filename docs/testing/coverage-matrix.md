@@ -1190,6 +1190,16 @@ in their journey sections instead.
   and `frontend/src/offline/persist.test.ts` (`requestPersistentStorage()`: an
   absent Storage API resolves false, and it skips the `persist()` request when
   storage is already persisted)
+- Service-worker runtime caching (which fetches the worker may answer from
+  its runtime routes): `frontend/src/pwa/runtimeCaching.test.ts` (the
+  `navigateFallbackDenylist` only constrains the precache NavigationRoute, so
+  each runtime route must also refuse top-level navigations itself: a
+  navigation to the KWS return page is matched by no route, non-navigation
+  `/api/v1` and `/v1` GETs still hit `api-cache`, personalization values keep
+  winning first-match as NetworkOnly, storybook version blobs stay CacheFirst,
+  matching stays start-anchored, and each matcher still works when rebuilt
+  from its source text, which is how Workbox serialises it into `sw.js`).
+  Same reason as the entry below for not being tied to one journey.
 - Service-worker navigation fallback (which paths the SPA shell may answer):
   `frontend/src/pwa/navigateFallbackDenylist.test.ts` (every pattern Workbox's
   NavigationRoute must not claim, one case each, checked in both directions:
