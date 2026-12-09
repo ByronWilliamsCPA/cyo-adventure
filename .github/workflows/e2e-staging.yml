@@ -67,6 +67,8 @@ jobs:
       E2E_STAGING_BASE_URL: ${{ secrets.E2E_STAGING_BASE_URL }}
       E2E_STAGING_GUARDIAN_PASSWORD: ${{ secrets.E2E_STAGING_GUARDIAN_PASSWORD }}
       E2E_STAGING_ADMIN_PASSWORD: ${{ secrets.E2E_STAGING_ADMIN_PASSWORD }}
+      E2E_STAGING_GATE_USER: ${{ secrets.E2E_STAGING_GATE_USER }}
+      E2E_STAGING_GATE_PASSWORD: ${{ secrets.E2E_STAGING_GATE_PASSWORD }}
     steps:
       # step-security/harden-runner is not used here: it targets GitHub-hosted
       # runners and installs an agent that needs privileges an ephemeral

@@ -221,6 +221,8 @@ real family data.
 # Local manual run: copy .env.e2e-staging.example to .env.e2e-staging and fill in
 # E2E_STAGING_BASE_URL / E2E_STAGING_GUARDIAN_PASSWORD / E2E_STAGING_ADMIN_PASSWORD
 # (the passwords must match whatever scripts/seed_staging.py was run with)
+# Behind Pangolin Platform SSO, also set E2E_STAGING_GATE_USER / E2E_STAGING_GATE_PASSWORD
+# (the Basic Header Auth credential; set both or neither)
 cd frontend && npm run test:e2e:staging
 ```
 

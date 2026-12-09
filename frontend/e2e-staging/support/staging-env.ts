@@ -61,3 +61,38 @@ export function requireStagingCredentials(role: 'guardian' | 'admin'): {
   }
   return { email, password }
 }
+
+export interface StagingGateCredentials {
+  username: string
+  password: string
+}
+
+/**
+ * Resolves the optional Pangolin "Basic Header Auth" credential that lets a
+ * non-browser client past the staging site's Platform SSO (which answers 401
+ * to anything that is not an interactive browser session).
+ *
+ * Optional on purpose: a local run against a staging origin with no gate
+ * keeps working with both variables unset, and this returns `undefined`.
+ * Setting only one of the pair is always a misconfiguration, so it throws,
+ * naming the variable that is missing. The error text never includes either
+ * value.
+ */
+export function optionalStagingGateCredentials(): StagingGateCredentials | undefined {
+  const username = process.env.E2E_STAGING_GATE_USER
+  const password = process.env.E2E_STAGING_GATE_PASSWORD
+  if (!username && !password) {
+    return undefined
+  }
+  if (!username) {
+    throw new Error(
+      'E2E_STAGING_GATE_USER not set while E2E_STAGING_GATE_PASSWORD is. Set both or neither.'
+    )
+  }
+  if (!password) {
+    throw new Error(
+      'E2E_STAGING_GATE_PASSWORD not set while E2E_STAGING_GATE_USER is. Set both or neither.'
+    )
+  }
+  return { username, password }
+}
