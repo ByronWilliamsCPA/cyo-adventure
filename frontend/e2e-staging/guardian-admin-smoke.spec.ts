@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test'
-import { expect, test } from '@playwright/test'
+import { expect, test } from './support/gate-fixtures'
 
 import { stagingStorageStatePath } from './support/auth-storage'
 import { unlockParentalGateIfPresent } from './support/auth'

@@ -1,6 +1,7 @@
-import { errors, expect, type Page } from '@playwright/test'
+import { errors, type Page } from '@playwright/test'
 
 import { GUARDIAN_CONSENT_PATH, GUARDIAN_LOGIN_PATH } from '../../src/routes'
+import { expect } from './gate-fixtures'
 import { requireStagingCredentials } from './staging-env'
 import {
   assertPositiveAttempts,

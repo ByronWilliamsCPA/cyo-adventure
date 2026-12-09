@@ -1,9 +1,6 @@
 import { defineConfig, devices } from '@playwright/test'
 
-import {
-  optionalStagingGateCredentials,
-  requireStagingBaseUrl,
-} from './e2e-staging/support/staging-env'
+import { requireStagingBaseUrl } from './e2e-staging/support/staging-env'
 
 /**
  * Fourth e2e tier, targeting the shared STAGING Supabase project (see
@@ -45,9 +42,6 @@ import {
  */
 const JSON_REPORT_PATH =
   process.env.PLAYWRIGHT_JSON_REPORT_PATH ?? 'playwright-json-report/e2e-staging.json'
-
-const baseURL = requireStagingBaseUrl()
-const gateCredentials = optionalStagingGateCredentials()
 
 export default defineConfig({
   testDir: './e2e-staging',
@@ -99,26 +93,12 @@ export default defineConfig({
   workers: 1,
   reporter: [['list'], ['json', { outputFile: JSON_REPORT_PATH }]],
   use: {
-    baseURL,
-    // Pangolin "Basic Header Auth" for the staging resource. Deliberately
-    // `httpCredentials` scoped by `origin`, NOT `extraHTTPHeaders`: the latter
-    // would put the gate's Authorization header on every origin the browser
-    // calls, including the separate Supabase host, which authenticates with
-    // its own Bearer token. Absent when the gate variables are unset.
-    // #CRITICAL: security: `send: 'always'` applies to APIRequestContext
-    // requests only (Playwright's own type docs); browser requests get the
-    // credential only after a 401 carrying a `WWW-Authenticate` challenge.
-    // #VERIFY: confirm the Pangolin 401 sends that header, or add a
-    // staging-origin `context.route` that sets Authorization for page loads.
-    ...(gateCredentials
-      ? {
-          httpCredentials: {
-            ...gateCredentials,
-            origin: new URL(baseURL).origin,
-            send: 'always' as const,
-          },
-        }
-      : {}),
+    baseURL: requireStagingBaseUrl(),
+    // The Pangolin "Basic Header Auth" credential is attached by
+    // e2e-staging/support/gate-fixtures.ts (an origin-scoped route), not here:
+    // `httpCredentials` never reaches browser requests against a 401 without
+    // `WWW-Authenticate`, and `extraHTTPHeaders` would leak it to the Supabase
+    // host.
     // #CRITICAL: security: trace/screenshot/video are OFF for the whole
     // config, deliberately at the TOP LEVEL rather than on one project.
     // THIS REPOSITORY IS PUBLIC, so any workflow artifact is downloadable by

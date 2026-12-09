@@ -1,5 +1,4 @@
-import { expect, test } from '@playwright/test'
-
+import { expect, test } from '../e2e-staging/support/gate-fixtures'
 import { gotoResilient } from '../e2e-support/rate-limit'
 
 /**
