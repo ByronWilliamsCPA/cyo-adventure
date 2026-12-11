@@ -1,9 +1,10 @@
-import { appendFile, mkdir } from 'node:fs/promises'
+import { appendFile, mkdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 
 import type { Page } from '@playwright/test'
 
 import { rateLimitDelayMs } from '../../e2e-support/rate-limit'
+import { TOKEN_STORAGE_KEY } from '../../src/auth/tokenStorageKey'
 
 /**
  * Device-grant teardown helpers shared by the tier's two grant-writing specs
@@ -87,6 +88,77 @@ const LEAK_LOG_PATH = path.resolve(
 const UNCAPTURED_MINT_DETAIL =
   'a device grant was minted but its id was never captured, so teardown had ' +
   'nothing to revoke; sweep the staging test family device-grant list by hand'
+
+/**
+ * Where the guardian's Playwright storage state lives on disk (written once by
+ * `e2e-staging/auth.setup.ts`, restored into `sharedPage` by both grant-writing
+ * specs). A module constant rather than a parameter: the backstop only ever
+ * needs the guardian, and the path is derived from this repo's own layout.
+ * Spelled out as a literal path from this module's own location, the same
+ * shape as LEAK_LOG_PATH above, rather than through `stagingStorageStatePath`:
+ * the `security/detect-non-literal-fs-filename` rule only accepts an fs read
+ * whose path it can see is not caller input, and a helper call hides that.
+ * #VERIFY: this must equal `stagingStorageStatePath('guardian')` in
+ * `./auth-storage.ts` (`<frontend>/e2e-staging/.auth/guardian.json`); change
+ * both together if that layout ever moves.
+ */
+const GUARDIAN_STORAGE_STATE_PATH = path.resolve(import.meta.dirname, '../.auth/guardian.json')
+
+/**
+ * Pulls the guardian bearer out of a parsed storage-state document, or null.
+ * Defensive about shape because the file is an artifact on disk, not a typed
+ * API: anything that is not the expected `origins[].localStorage[]` layout
+ * yields null rather than throwing.
+ */
+function extractAuthToken(state: unknown): string | null {
+  if (typeof state !== 'object' || state === null) return null
+  const origins = (state as { origins?: unknown }).origins
+  if (!Array.isArray(origins)) return null
+  for (const origin of origins as unknown[]) {
+    const entries = (origin as { localStorage?: unknown } | null)?.localStorage
+    if (!Array.isArray(entries)) continue
+    for (const entry of entries as unknown[]) {
+      const item = entry as { name?: unknown; value?: unknown } | null
+      if (
+        item?.name === TOKEN_STORAGE_KEY &&
+        typeof item.value === 'string' &&
+        item.value.length > 0
+      ) {
+        return item.value
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * Reads the guardian bearer from the storage-state file on the Node side, or
+ * null when the file is absent, unreadable, or carries no token. Never throws
+ * and never logs: the caller treats null as "no fallback available".
+ *
+ * #CRITICAL: security: this is the backstop's second token source. The first
+ * (the page's localStorage `auth_token`) is destroyed by the very failures the
+ * backstop exists for: staging run 48890352628 timed out on the console, found
+ * NO `auth_token` in the page at teardown, and leaked a live 90-day grant that
+ * had a perfectly good guardian token sitting in the storage state the page
+ * was restored from. The token is returned to the caller only to be handed to
+ * the in-page DELETE; it must never reach a log line, an Error message, the
+ * ledger, or a test-results artifact.
+ * #ASSUME: external resources: the guardian token in the file is still valid
+ * at teardown (a run is minutes long against a token valid for far longer).
+ * An expired one yields a 401, reported as `HTTP 401` and ledgered like any
+ * other unconfirmed revoke.
+ * #VERIFY: `e2e-staging/auth.setup.ts` asserts the file carries an
+ * `auth_token` entry when it writes it, so a null here means the file was
+ * removed or rewritten mid-run, not that setup produced a tokenless file.
+ */
+async function readGuardianTokenFromStorageState(): Promise<string | null> {
+  try {
+    return extractAuthToken(JSON.parse(await readFile(GUARDIAN_STORAGE_STATE_PATH, 'utf8')))
+  } catch {
+    return null
+  }
+}
 
 interface LeakedGrantRecord {
   /**
@@ -228,19 +300,28 @@ function describeOutcome(outcome: RevokeOutcome): string {
 
 /**
  * One DELETE of the grant through the page's own origin, using the guardian
- * bearer the app keeps under `auth_token`. The fetch runs in the page so it
- * shares the app's origin; the retry policy lives on the Node side so the
- * sleeps are Playwright's, not the page's.
+ * bearer the app keeps under `auth_token`, or `fallbackToken` (read from the
+ * storage-state file) when the page no longer holds one. The fetch runs in the
+ * page so it shares the app's origin; the retry policy lives on the Node side
+ * so the sleeps are Playwright's, not the page's.
+ *
+ * The page's own token wins when both exist, as the freshest copy. The
+ * fallback crosses into the page as an evaluate argument and is never logged
+ * or returned: every outcome field below is a status code or a fixed string.
  */
-async function attemptRevoke(page: Page, grantId: string): Promise<RevokeOutcome> {
+async function attemptRevoke(
+  page: Page,
+  grantId: string,
+  fallbackToken: string | null
+): Promise<RevokeOutcome> {
   const result = await page.evaluate(
-    async ([id, key, timeoutMs]) => {
-      const token = window.localStorage.getItem('auth_token')
+    async ([id, key, timeoutMs, tokenKey, fallback]) => {
+      const token = window.localStorage.getItem(tokenKey) ?? fallback
       if (token === null) {
         return {
           ok: false,
           status: 0,
-          reason: 'no guardian auth_token in localStorage',
+          reason: 'no guardian auth_token in localStorage or storage state',
           retryable: false,
           retryAfter: null,
         }
@@ -273,7 +354,13 @@ async function attemptRevoke(page: Page, grantId: string): Promise<RevokeOutcome
         window.localStorage.removeItem(key)
       }
     },
-    [grantId, DEVICE_GRANT_KEY, REVOKE_REQUEST_TIMEOUT_MS] as const
+    [
+      grantId,
+      DEVICE_GRANT_KEY,
+      REVOKE_REQUEST_TIMEOUT_MS,
+      TOKEN_STORAGE_KEY,
+      fallbackToken,
+    ] as const
   )
   return {
     ...result,
@@ -348,9 +435,13 @@ export async function revokeDeviceGrantBackstop(
   }
   // Total time spent sleeping between attempts, kept under REVOKE_WAIT_BUDGET_MS.
   let waitedMs = 0
+  // Read once, before the first attempt, so a page that lost its `auth_token`
+  // still has a credential to revoke with. Null is fine: the in-page check then
+  // reports the non-retryable "no token anywhere" outcome.
+  const fallbackToken = await readGuardianTokenFromStorageState()
   try {
     for (let attempt = 1; attempt <= REVOKE_MAX_ATTEMPTS; attempt++) {
-      outcome = await attemptRevoke(page, state.grantId)
+      outcome = await attemptRevoke(page, state.grantId, fallbackToken)
       if (outcome.ok || !outcome.retryable || attempt === REVOKE_MAX_ATTEMPTS) break
       const delay = Math.min(
         rateLimitDelayMs(attempt, outcome.retryAfter),
