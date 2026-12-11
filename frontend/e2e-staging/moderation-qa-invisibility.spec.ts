@@ -8,7 +8,7 @@ import {
   readPersistedGrantId,
   revokeDeviceGrantBackstop,
 } from './support/device-grant'
-import { removeDeviceFromConsole } from '../e2e-support/device-grant-ui'
+import { authorizeDeviceFromConsole, removeDeviceFromConsole } from '../e2e-support/device-grant-ui'
 import { gotoResilient, paceNavigation } from '../e2e-support/rate-limit'
 
 /**
@@ -287,18 +287,17 @@ test.describe('moderation QA corpus containment on staging', () => {
       await gotoResilient(sharedPage, '/guardian')
       await unlockParentalGateIfPresent(sharedPage, 'guardian')
 
-      const setUp = sharedPage.getByRole('button', { name: 'Set up this device for your kids' })
-      const reauthorize = sharedPage.getByRole('button', { name: 'Re-authorize this device' })
-
-      // Armed BEFORE the click, for the same reason as kid-library-smoke.spec.ts:
-      // the POST can mint server-side and still leave this test with no id, and
-      // teardown must report that as a leak rather than as nothing to do.
-      grantState.mintAttempted = true
-      if (await setUp.isVisible().catch(() => false)) {
-        await setUp.click()
-      } else {
-        await reauthorize.click()
-      }
+      // Same wait-for-either-CTA-with-rate-limit-backoff flow as
+      // kid-library-smoke.spec.ts; see authorizeDeviceFromConsole.
+      await authorizeDeviceFromConsole(sharedPage, {
+        unlockGate: () => unlockParentalGateIfPresent(sharedPage, 'guardian'),
+        // Armed BEFORE the click, for the same reason as kid-library-smoke.spec.ts:
+        // the POST can mint server-side and still leave this test with no id,
+        // and teardown must report that as a leak rather than as nothing to do.
+        onBeforeMint: () => {
+          grantState.mintAttempted = true
+        },
+      })
 
       await expect(sharedPage.getByRole('button', { name: 'Hand device to a child' })).toBeVisible()
       grantState.grantId = await readPersistedGrantId(sharedPage)

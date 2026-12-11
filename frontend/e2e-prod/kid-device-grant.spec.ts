@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test'
 import { expect, test } from '@playwright/test'
 
 import { signInAsProdTestAdmin, unlockAdultGateIfPresent } from './support/auth'
-import { removeDeviceFromConsole } from '../e2e-support/device-grant-ui'
+import { authorizeDeviceFromConsole, removeDeviceFromConsole } from '../e2e-support/device-grant-ui'
 import { gotoResilient, paceNavigation } from '../e2e-support/rate-limit'
 
 /**
@@ -111,14 +111,10 @@ test.describe('kid access via a real device grant', () => {
     // First run shows "Set up this device for your kids"; a prior interrupted
     // run that left a grant shows "Re-authorize this device" instead. Either
     // one mints a fresh grant (authorizeDevice revokes any previous id), so
-    // accept whichever the console renders.
-    const setUp = sharedPage.getByRole('button', { name: 'Set up this device for your kids' })
-    const reauthorize = sharedPage.getByRole('button', { name: 'Re-authorize this device' })
-    if (await setUp.isVisible().catch(() => false)) {
-      await setUp.click()
-    } else {
-      await reauthorize.click()
-    }
+    // the helper waits for whichever the console renders.
+    await authorizeDeviceFromConsole(sharedPage, {
+      unlockGate: () => unlockAdultGateIfPresent(sharedPage),
+    })
 
     // A live grant makes the hand-off control appear, and the grant blob lands
     // in localStorage under the key DeviceAuthorizedRoute reads on the kid side.
