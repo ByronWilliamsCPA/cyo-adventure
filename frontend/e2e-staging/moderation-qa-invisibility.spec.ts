@@ -8,7 +8,11 @@ import {
   readPersistedGrantId,
   revokeDeviceGrantBackstop,
 } from './support/device-grant'
-import { authorizeDeviceFromConsole, removeDeviceFromConsole } from '../e2e-support/device-grant-ui'
+import {
+  authorizeDeviceFromConsole,
+  awaitDeviceAuthorized,
+  removeDeviceFromConsole,
+} from '../e2e-support/device-grant-ui'
 import { gotoResilient, paceNavigation } from '../e2e-support/rate-limit'
 
 /**
@@ -299,7 +303,10 @@ test.describe('moderation QA corpus containment on staging', () => {
         },
       })
 
-      await expect(sharedPage.getByRole('button', { name: 'Hand device to a child' })).toBeVisible()
+      // authorizeDeviceFromConsole returns once the click is dispatched; the mint POST is
+      // still in flight. Wait for its outcome (button, advisory, or failure banner) rather
+      // than asserting the button under Playwright's 5s default.
+      await awaitDeviceAuthorized(sharedPage)
       grantState.grantId = await readPersistedGrantId(sharedPage)
       expect(
         grantState.grantId,

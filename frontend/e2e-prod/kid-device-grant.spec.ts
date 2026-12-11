@@ -2,7 +2,11 @@ import type { Page } from '@playwright/test'
 import { expect, test } from '@playwright/test'
 
 import { signInAsProdTestAdmin, unlockAdultGateIfPresent } from './support/auth'
-import { authorizeDeviceFromConsole, removeDeviceFromConsole } from '../e2e-support/device-grant-ui'
+import {
+  authorizeDeviceFromConsole,
+  awaitDeviceAuthorized,
+  removeDeviceFromConsole,
+} from '../e2e-support/device-grant-ui'
 import { gotoResilient, paceNavigation } from '../e2e-support/rate-limit'
 
 /**
@@ -118,7 +122,7 @@ test.describe('kid access via a real device grant', () => {
 
     // A live grant makes the hand-off control appear, and the grant blob lands
     // in localStorage under the key DeviceAuthorizedRoute reads on the kid side.
-    await expect(sharedPage.getByRole('button', { name: 'Hand device to a child' })).toBeVisible()
+    await awaitDeviceAuthorized(sharedPage)
     const stored = await sharedPage.evaluate(
       (key) => window.localStorage.getItem(key),
       DEVICE_GRANT_KEY

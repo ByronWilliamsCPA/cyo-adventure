@@ -53,6 +53,37 @@ const CONSOLE_READY_TIMEOUT_MS = 10_000
 const DEVICE_REVOKE_TIMEOUT_MS = 15_000
 
 /**
+ * Budget for the post-click wait on the mint outcome.
+ *
+ * #ASSUME: timing: a device-grant mint POST (plus the superseded-grant revoke
+ * on a re-authorize) round-trips within 15s on the live tiers. It is network
+ * bound and runs late in a serial tier that signs in from one runner IP, so it
+ * competes with the 60 rpm/IP limiter. Playwright's 5s default covered the
+ * whole mint and failed twice on staging run 48748746578
+ * (moderation-qa-invisibility) while the identical assertion passed in 2.8s in
+ * kid-library-smoke. No trace exists to confirm why (traces are off on
+ * purpose, the repo is public), so `awaitDeviceAuthorized` also names the
+ * outcome it saw.
+ * #VERIFY: if `awaitDeviceAuthorized` reports neither outcome within this
+ * budget, the mint is slow, not failed; raise it only after checking mint
+ * latency. A failure that names the error banner or the rate-limit advisory is
+ * a backend or limiter problem that no timeout can fix.
+ */
+const DEVICE_MINT_TIMEOUT_MS = 15_000
+
+/** Poll interval for the mint-outcome race; short because each read is a point read. */
+const MINT_OUTCOME_POLL_MS = 100
+
+/**
+ * The console's inline failure copy for a failed authorize or revoke
+ * (ConsolePage.tsx: `deviceStatus === 'error'` renders an ErrorBanner with
+ * "That didn't work. Check your connection and try again."). Both device
+ * actions share the one banner.
+ * #VERIFY: ConsolePage.tsx must keep this copy in step with the pattern.
+ */
+const DEVICE_ACTION_FAILED = /That didn.t work\. Check your connection/
+
+/**
  * Removes this device's grant from the guardian console, through the two-step
  * flow the console actually implements.
  *
@@ -99,7 +130,7 @@ export async function removeDeviceFromConsole(page: Page): Promise<void> {
   await confirm.getByRole('button', { name: 'Remove device', exact: true }).click()
 
   const cta = page.getByRole('button', { name: 'Set up this device for your kids' })
-  const revokeFailed = page.getByText(/That didn.t work\. Check your connection/)
+  const revokeFailed = page.getByText(DEVICE_ACTION_FAILED)
   await expect(cta.or(revokeFailed).first()).toBeVisible({
     timeout: DEVICE_REVOKE_TIMEOUT_MS,
   })
@@ -207,4 +238,57 @@ export async function authorizeDeviceFromConsole(
     await gotoResilient(page, GUARDIAN_CONSOLE_PATH)
     await options.unlockGate()
   }
+}
+
+/**
+ * Waits for the outcome of the mint that `authorizeDeviceFromConsole` just
+ * started, and reports a failed outcome as itself.
+ *
+ * `authorizeDeviceFromConsole` returns as soon as the CTA click is dispatched,
+ * so the mint POST is still in flight. Asserting the "Hand device to a child"
+ * button with the 5s default folded the whole network round trip into one
+ * opaque timeout. This races three outcomes inside DEVICE_MINT_TIMEOUT_MS:
+ * the hand-off button (success), the rate-limit advisory, and the console's
+ * authorize-failure banner (`deviceStatus === 'error'`). The two failures
+ * throw an Error naming which one occurred, so a public CI log distinguishes a
+ * limiter hit from a failed mint from a slow mint without a trace.
+ *
+ * The error banner is checked first: a failed re-authorize leaves the PREVIOUS
+ * grant's button on screen (re-enabled once the status leaves `busy`), so the
+ * button alone would read as success. The button must also be ENABLED, because
+ * on a re-authorize the stale grant renders it immediately, disabled while the
+ * new mint is busy.
+ *
+ * Messages carry the outcome name only: no tokens, URLs, or DOM text.
+ *
+ * @param page - The page `authorizeDeviceFromConsole` just clicked on.
+ */
+export async function awaitDeviceAuthorized(page: Page): Promise<void> {
+  const handOff = page.getByRole('button', { name: 'Hand device to a child' })
+  const failed = page.getByText(DEVICE_ACTION_FAILED).first()
+  const advisory = page.getByRole('alert').filter({ hasText: RATE_LIMIT_ALERT }).first()
+
+  const deadline = Date.now() + DEVICE_MINT_TIMEOUT_MS
+  do {
+    if (await failed.isVisible()) {
+      throw new Error(
+        'the device-grant mint failed: the console showed its authorize-failure ' +
+          'banner ("That didn\'t work. Check your connection and try again.")'
+      )
+    }
+    if (await advisory.isVisible()) {
+      throw new Error(
+        'the device-grant mint was rate-limited: the console showed the rate-limit ' +
+          'advisory instead of the hand-off button'
+      )
+    }
+    if ((await handOff.isVisible()) && (await handOff.isEnabled())) return
+    await page.waitForTimeout(MINT_OUTCOME_POLL_MS)
+  } while (Date.now() < deadline)
+
+  throw new Error(
+    `neither the hand-off button, the rate-limit advisory, nor the authorize-failure ` +
+      `banner showed within ${DEVICE_MINT_TIMEOUT_MS}ms of the grant click; the mint ` +
+      'POST is slow or never completed'
+  )
 }
