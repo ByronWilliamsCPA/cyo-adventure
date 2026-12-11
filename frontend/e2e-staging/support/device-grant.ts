@@ -3,6 +3,8 @@ import path from 'node:path'
 
 import type { Page } from '@playwright/test'
 
+import { rateLimitDelayMs } from '../../e2e-support/rate-limit'
+
 /**
  * Device-grant teardown helpers shared by the tier's two grant-writing specs
  * (kid-library-smoke and moderation-qa-invisibility).
@@ -167,6 +169,119 @@ export async function readPersistedGrantId(page: Page): Promise<string | null> {
 }
 
 /**
+ * Bounds for the backstop's retry loop.
+ *
+ * #CRITICAL: security: the backstop is the last chance to revoke a live 90-day
+ * kid-access credential, and the failure that most often strands it is the
+ * backend's fixed 60 rpm/IP limiter answering the DELETE with 429 (staging run
+ * 48814553446 leaked grant 2e61aa7a exactly that way, one request after a
+ * test that had already tripped the same limiter). A single DELETE therefore
+ * gave up at the moment the limiter was most likely to be active.
+ * Retry only TRANSIENT failures (429, 502/503/504, a thrown fetch or a request
+ * timeout); a 401/403 or any other 4xx is a real answer that waiting cannot
+ * change, and retrying it would only delay the ledger entry.
+ *
+ * Budget: at most REVOKE_MAX_ATTEMPTS requests, with at most
+ * REVOKE_WAIT_BUDGET_MS spent sleeping between them (each wait is the
+ * server's Retry-After or an exponential backoff, capped per wait by
+ * RETRY_AFTER_CAP_MS in rate-limit.ts), and each request bounded by
+ * REVOKE_REQUEST_TIMEOUT_MS. Worst case is 4 x 10s + 45s = 85s, which is why a
+ * caller's `afterAll` must call `test.setTimeout(REVOKE_HOOK_TIMEOUT_MS)`:
+ * the tier's 30s default would otherwise kill the hook mid-retry, BEFORE
+ * `recordLeakedGrant`, which is the silent path the ledger exists to close.
+ * #VERIFY: keep REVOKE_HOOK_TIMEOUT_MS above attempts x request timeout +
+ * wait budget + the page close that follows; both specs apply it.
+ */
+const REVOKE_MAX_ATTEMPTS = 4
+const REVOKE_WAIT_BUDGET_MS = 45_000
+const REVOKE_REQUEST_TIMEOUT_MS = 10_000
+
+/**
+ * Timeout the specs' `afterAll` hooks must set before calling
+ * `revokeDeviceGrantBackstop`. Sized above the helper's worst case (85s) with
+ * headroom for the ledger write and `page.close()`.
+ */
+export const REVOKE_HOOK_TIMEOUT_MS = 120_000
+
+/** Result of one DELETE attempt, built inside the page. Never carries a body. */
+interface RevokeOutcome {
+  ok: boolean
+  /** HTTP status, or 0 when no response was received. */
+  status: number
+  /** Non-empty only when there is no usable HTTP status to report. */
+  reason: string
+  /** True only for a transient failure worth another attempt. */
+  retryable: boolean
+  /** Raw `Retry-After` header value, or null; parsed on the Node side. */
+  retryAfter: string | null
+}
+
+/** Statuses that a later attempt can plausibly turn into success. */
+function isTransientStatus(status: number): boolean {
+  return status === 429 || status === 502 || status === 503 || status === 504
+}
+
+/** Fixed-vocabulary description of an outcome: a reason or a status code. */
+function describeOutcome(outcome: RevokeOutcome): string {
+  return outcome.reason.length > 0 ? outcome.reason : `HTTP ${outcome.status}`
+}
+
+/**
+ * One DELETE of the grant through the page's own origin, using the guardian
+ * bearer the app keeps under `auth_token`. The fetch runs in the page so it
+ * shares the app's origin; the retry policy lives on the Node side so the
+ * sleeps are Playwright's, not the page's.
+ */
+async function attemptRevoke(page: Page, grantId: string): Promise<RevokeOutcome> {
+  const result = await page.evaluate(
+    async ([id, key, timeoutMs]) => {
+      const token = window.localStorage.getItem('auth_token')
+      if (token === null) {
+        return {
+          ok: false,
+          status: 0,
+          reason: 'no guardian auth_token in localStorage',
+          retryable: false,
+          retryAfter: null,
+        }
+      }
+      try {
+        const res = await fetch(`/api/v1/device-grants/${id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(timeoutMs),
+        })
+        // 404 means it is already gone, which is the desired end state.
+        return {
+          ok: res.ok || res.status === 404,
+          status: res.status,
+          reason: '',
+          retryable: false,
+          retryAfter: res.headers.get('retry-after'),
+        }
+      } catch (err) {
+        // A thrown fetch (network drop, abort on the request timeout) is
+        // transient. The error text is the browser's own and carries no token.
+        return {
+          ok: false,
+          status: 0,
+          reason: `DELETE threw: ${String(err)}`,
+          retryable: true,
+          retryAfter: null,
+        }
+      } finally {
+        window.localStorage.removeItem(key)
+      }
+    },
+    [grantId, DEVICE_GRANT_KEY, REVOKE_REQUEST_TIMEOUT_MS] as const
+  )
+  return {
+    ...result,
+    retryable: result.retryable || (!result.ok && isTransientStatus(result.status)),
+  }
+}
+
+/**
  * Best-effort revoke of a grant minted by this spec, for the case where the
  * explicit revoke test was skipped.
  *
@@ -174,6 +289,10 @@ export async function readPersistedGrantId(page: Page): Promise<string | null> {
  * masking that failure with a cleanup error would hide the real cause. Every
  * path that leaves a grant live instead warns with what it knows and appends a
  * ledger record, so an operator can finish the job by hand.
+ *
+ * Callers' `afterAll` MUST first call `test.setTimeout(REVOKE_HOOK_TIMEOUT_MS)`:
+ * a rate-limited DELETE is retried with bounded backoff (see REVOKE_MAX_ATTEMPTS),
+ * which can outlast the tier's 30s default hook timeout.
  *
  * @param page - The spec's shared page, still on the app origin.
  * @param state - The describe block's mint state (see `DeviceGrantMintState`).
@@ -220,39 +339,38 @@ export async function revokeDeviceGrantBackstop(
     return
   }
 
-  let outcome: { ok: boolean; status: number; reason: string } = {
+  let outcome: RevokeOutcome = {
     ok: false,
     status: 0,
     reason: 'teardown could not run in the page context',
+    retryable: false,
+    retryAfter: null,
   }
+  // Total time spent sleeping between attempts, kept under REVOKE_WAIT_BUDGET_MS.
+  let waitedMs = 0
   try {
-    outcome = await page.evaluate(
-      async ([id, key]) => {
-        const token = window.localStorage.getItem('auth_token')
-        if (token === null) {
-          return { ok: false, status: 0, reason: 'no guardian auth_token in localStorage' }
-        }
-        try {
-          const res = await fetch(`/api/v1/device-grants/${id}`, {
-            method: 'DELETE',
-            headers: { Authorization: `Bearer ${token}` },
-          })
-          // 404 means it is already gone, which is the desired end state.
-          return { ok: res.ok || res.status === 404, status: res.status, reason: '' }
-        } catch (err) {
-          return { ok: false, status: 0, reason: `DELETE threw: ${String(err)}` }
-        } finally {
-          window.localStorage.removeItem(key)
-        }
-      },
-      [state.grantId, DEVICE_GRANT_KEY] as const
-    )
+    for (let attempt = 1; attempt <= REVOKE_MAX_ATTEMPTS; attempt++) {
+      outcome = await attemptRevoke(page, state.grantId)
+      if (outcome.ok || !outcome.retryable || attempt === REVOKE_MAX_ATTEMPTS) break
+      const delay = Math.min(
+        rateLimitDelayMs(attempt, outcome.retryAfter),
+        REVOKE_WAIT_BUDGET_MS - waitedMs
+      )
+      if (delay <= 0) break
+      // Outcome names and status codes only: never a header value or body.
+      console.warn(
+        `${specLabel} backstop device-grant revoke attempt ${attempt}/${REVOKE_MAX_ATTEMPTS} ` +
+          `got ${describeOutcome(outcome)}; retrying in ${delay}ms`
+      )
+      waitedMs += delay
+      await page.waitForTimeout(delay)
+    }
   } catch {
     /* page already closed / evaluate unavailable: fall through to the warning */
   }
 
   if (!outcome.ok) {
-    const detail = outcome.reason.length > 0 ? outcome.reason : `HTTP ${outcome.status}`
+    const detail = describeOutcome(outcome)
     console.warn(
       `${specLabel} backstop device-grant revoke did not confirm (${detail}). ` +
         `Device grant ${state.grantId} may still be live on staging; revoke it manually.`

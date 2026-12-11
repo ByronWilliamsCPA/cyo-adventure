@@ -177,6 +177,115 @@ export function backoffDelayMs(attempt: number): number {
 }
 
 /**
+ * Upper bound on any single wait this module derives from the server's
+ * `Retry-After` header (or from the exponential backoff). The backend's
+ * limiter always answers `Retry-After: 60`, the full window, but a rolling
+ * window starts freeing capacity as its oldest requests age out, so a single
+ * wait that long would only burn the caller's timeout for nothing.
+ *
+ * #ASSUME: timing: a wait of this length frees enough of the rolling window
+ * for one more request, because a tier that trips the limiter does so by a
+ * small overshoot, not by saturating the window end to end.
+ * #VERIFY: if retries built on `rateLimitDelayMs` keep exhausting, the caller
+ * is spending its request budget faster than the window refills; fix the
+ * pacing, do not raise this cap.
+ */
+export const RETRY_AFTER_CAP_MS = 20_000
+
+/**
+ * Parses an HTTP `Retry-After` header into milliseconds, or null when it is
+ * absent or unusable. Accepts both RFC 9110 forms: delta-seconds ("60") and an
+ * HTTP-date. A date in the past, a negative number, and anything unparseable
+ * all yield null so the caller falls back to its own backoff rather than
+ * retrying immediately. Not capped here; see `rateLimitDelayMs`.
+ *
+ * @param value - The raw header value (or null/undefined when absent).
+ * @param nowMs - Clock to measure an HTTP-date against; injectable for tests.
+ */
+export function parseRetryAfterMs(
+  value: string | null | undefined,
+  nowMs: number = Date.now()
+): number | null {
+  if (value === null || value === undefined) return null
+  const trimmed = value.trim()
+  if (trimmed === '') return null
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1_000
+  const dateMs = Date.parse(trimmed)
+  if (Number.isNaN(dateMs)) return null
+  const delta = dateMs - nowMs
+  return delta > 0 ? delta : null
+}
+
+/**
+ * How long to wait before the Nth (1-indexed) retry of a request that came
+ * back rate-limited: the server's `Retry-After` when it supplied a usable one,
+ * otherwise the exponential `backoffDelayMs`, in both cases capped at
+ * RETRY_AFTER_CAP_MS so no single wait can outlive a Playwright hook or test
+ * timeout.
+ */
+export function rateLimitDelayMs(
+  attempt: number,
+  retryAfter: string | null | undefined,
+  nowMs: number = Date.now()
+): number {
+  const wanted = parseRetryAfterMs(retryAfter, nowMs) ?? backoffDelayMs(attempt)
+  return Math.min(wanted, RETRY_AFTER_CAP_MS)
+}
+
+/** Minimal view of a Playwright `Response` that `retryWhileRateLimited` needs. */
+interface RateLimitableResponse {
+  status(): number
+  headers(): Record<string, string>
+}
+
+/**
+ * Runs `action` (one complete, user-visible attempt that yields the response
+ * under test) and, while that response is a 429, waits out the limiter and runs
+ * it again, up to `maxAttempts` in total.
+ *
+ * The retry re-runs the WHOLE action rather than replaying the HTTP request,
+ * for two reasons: nothing sensitive (an `Authorization` or device-grant
+ * header) has to be read back off the request, and the page the caller goes on
+ * to assert against is the one produced by the attempt that succeeded, not the
+ * "We lost the bookshelf" page the 429 left behind. The action must therefore
+ * be idempotent and leave the page able to start over (e.g. navigate to its own
+ * starting point first).
+ *
+ * Only a 429 is retried; every other status, including a 5xx, is returned to
+ * the caller untouched so the caller's own assertion reports it. When the
+ * limit never clears, the LAST 429 response is returned (not thrown), so the
+ * caller's existing status assertion fails with its own message and nothing
+ * downstream can read a 429 body as a real result.
+ *
+ * Diagnostics are the attempt number, the status code, and the wait only:
+ * never a header value, body, or URL.
+ *
+ * @param page - Page used to sleep (so the wait honors Playwright's lifecycle).
+ * @param label - Short outcome-neutral name for the log line.
+ * @param action - One full attempt, returning the response to judge.
+ * @param maxAttempts - Total attempts including the first (default 3).
+ */
+export async function retryWhileRateLimited<T extends RateLimitableResponse>(
+  page: Page,
+  label: string,
+  action: (attempt: number) => Promise<T>,
+  maxAttempts = 3
+): Promise<T> {
+  assertPositiveAttempts(maxAttempts, 'retryWhileRateLimited')
+  let response = await action(1)
+  for (let attempt = 1; attempt < maxAttempts && response.status() === 429; attempt++) {
+    const delay = rateLimitDelayMs(attempt, response.headers()['retry-after'])
+    console.warn(
+      `${label} was rate-limited (HTTP 429) on attempt ${attempt}/${maxAttempts}; ` +
+        `retrying in ${delay}ms`
+    )
+    await page.waitForTimeout(delay)
+    response = await action(attempt + 1)
+  }
+  return response
+}
+
+/**
  * Guards the retry helpers against a non-positive `maxAttempts`, which would
  * skip the loop body entirely and return success without having navigated or
  * signed in. The subsequent assertion failure would then point at page content

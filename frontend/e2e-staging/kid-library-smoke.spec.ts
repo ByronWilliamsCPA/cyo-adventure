@@ -6,6 +6,7 @@ import { stagingStorageStatePath } from './support/auth-storage'
 import {
   createDeviceGrantMintState,
   readPersistedGrantId,
+  REVOKE_HOOK_TIMEOUT_MS,
   revokeDeviceGrantBackstop,
 } from './support/device-grant'
 import {
@@ -13,7 +14,7 @@ import {
   awaitDeviceAuthorized,
   removeDeviceFromConsole,
 } from '../e2e-support/device-grant-ui'
-import { gotoResilient, paceNavigation } from '../e2e-support/rate-limit'
+import { gotoResilient, paceNavigation, retryWhileRateLimited } from '../e2e-support/rate-limit'
 
 /**
  * A grant-writing staging spec (moderation-qa-invisibility.spec.ts runs the
@@ -57,6 +58,9 @@ test.describe('kid library via a real device grant on staging', () => {
   test.afterAll(async () => {
     // See e2e-prod/kid-device-grant.spec.ts for the rationale: a best-effort
     // DELETE backstop in case the explicit revoke test below didn't run.
+    // The backstop retries a rate-limited DELETE with bounded backoff, which can
+    // outlast the tier's 30s default; see REVOKE_HOOK_TIMEOUT_MS.
+    test.setTimeout(REVOKE_HOOK_TIMEOUT_MS)
     await revokeDeviceGrantBackstop(sharedPage, grantState, '[kid-library-smoke]')
     await sharedPage.close()
   })
@@ -95,18 +99,35 @@ test.describe('kid library via a real device grant on staging', () => {
   })
 
   test('the authorized device opens the populated test kid library', async () => {
-    await gotoResilient(sharedPage, '/kids')
-    await expect(
-      sharedPage.getByRole('heading', { name: "Who's reading?", level: 1 })
-    ).toBeVisible()
+    // Up to three attempts, each a navigation plus a click, with two waits of
+    // up to 20s between: more than the tier's 30s default can hold. A run that
+    // never trips the limiter takes the same few seconds as before.
+    test.setTimeout(120_000)
 
-    // Paced by hand because this is an in-app route change, not a goto: the
-    // library mount fans out into its own list and recommendations fetches, so
-    // it spends request budget exactly like a navigation and must advance the
-    // same floor.
-    await paceNavigation(sharedPage)
-    await sharedPage.getByRole('link', { name: TEST_KID_NAME }).click()
-    await expect(sharedPage).toHaveURL(/\/library\//)
+    // The backend's fixed 60 rpm/IP limiter can answer the library list with
+    // 429 (staging run 48814553446). The whole profile-picker click is retried
+    // while that list request is rate-limited; any other status is left for the
+    // assertions below, which are unchanged.
+    await retryWhileRateLimited(sharedPage, 'kid library list', async () => {
+      await gotoResilient(sharedPage, '/kids')
+      await expect(
+        sharedPage.getByRole('heading', { name: "Who's reading?", level: 1 })
+      ).toBeVisible()
+
+      // Paced by hand because this is an in-app route change, not a goto: the
+      // library mount fans out into its own list and recommendations fetches, so
+      // it spends request budget exactly like a navigation and must advance the
+      // same floor.
+      await paceNavigation(sharedPage)
+      // Armed BEFORE the click, as in moderation-qa-invisibility.spec.ts. The
+      // `?` keeps this from matching the versioned /api/v1/library/{...} blob.
+      const libraryResponse = sharedPage.waitForResponse(
+        (res) => res.url().includes('/api/v1/library?') && res.request().method() === 'GET'
+      )
+      await sharedPage.getByRole('link', { name: TEST_KID_NAME }).click()
+      await expect(sharedPage).toHaveURL(/\/library\//)
+      return libraryResponse
+    })
 
     // The seeded Test Reader has two published, assigned stories, so the
     // library renders the populated "My Books" view, not the empty state.
