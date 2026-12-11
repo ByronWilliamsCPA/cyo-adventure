@@ -5,6 +5,7 @@ import {
   backoffDelayMs,
   gotoResilient,
   RATE_LIMIT_ALERT,
+  rateLimitDelayMs,
   rethrowUnlessTimeout,
 } from './rate-limit'
 
@@ -83,6 +84,19 @@ const MINT_OUTCOME_POLL_MS = 100
  */
 const DEVICE_ACTION_FAILED = /That didn.t work\. Check your connection/
 
+export interface RemoveDeviceOptions {
+  /**
+   * Clears the tier's AdultGate / parental-gate challenge if the page landed on
+   * it. Called after every reload this helper performs, because a reload can
+   * land back on the gate. Passed in for the same reason as
+   * `AuthorizeDeviceOptions.unlockGate`: each tier owns its own
+   * credentials-aware implementation.
+   */
+  unlockGate: () => Promise<void>
+  /** Total tries (first look plus reloads) before giving up. Defaults to 3. */
+  maxAttempts?: number
+}
+
 /**
  * Removes this device's grant from the guardian console, through the two-step
  * flow the console actually implements.
@@ -121,10 +135,65 @@ const DEVICE_ACTION_FAILED = /That didn.t work\. Check your connection/
  * rather than waiting only for the CTA means a backend revoke failure is
  * reported as itself instead of as a timeout on an unrelated button.
  *
+ * #CRITICAL: timing: the remove button must be WAITED for, bounded, and a
+ * rate-limited console must be retried rather than clicked blind. The button
+ * only renders once the console's mount fetches (`/v1/me` plus the device-grant
+ * lookup) succeed; the backend's fixed 60 rpm/IP limiter answers either with a
+ * 429 late in a serial tier, and the console then renders the rate-limit
+ * advisory in place of the device section. A bare `click()` on the missing
+ * button burned the whole 30s test timeout (staging run 48890352628, in both
+ * kid-library-smoke and moderation-qa-invisibility) and left the grant to the
+ * afterAll backstop. Each pass waits for EITHER the button or the advisory; the
+ * button wins. With only the advisory (or nothing) on screen it backs off with
+ * the capped `rateLimitDelayMs`, reloads through `gotoResilient` (which also
+ * paces the navigation), clears the gate again, and looks again, up to
+ * `maxAttempts` passes, then throws an outcome-named error.
+ * #VERIFY: if this still throws, the limiter window is saturated end to end
+ * (see MIN_NAV_GAP_MS in rate-limit.ts); fix the tier's pacing upstream of this
+ * helper rather than raising `maxAttempts`. Callers must give the test a
+ * timeout that fits the worst case (about 100s at the default); the tier's 30s
+ * default cannot hold a single backoff and reload.
+ *
  * @param page - A page already on `/guardian` with the AdultGate cleared.
+ * @param options - See `RemoveDeviceOptions`.
  */
-export async function removeDeviceFromConsole(page: Page): Promise<void> {
-  await page.getByRole('button', { name: 'Remove from this device' }).click()
+export async function removeDeviceFromConsole(
+  page: Page,
+  options: RemoveDeviceOptions
+): Promise<void> {
+  const maxAttempts = options.maxAttempts ?? 3
+  assertPositiveAttempts(maxAttempts, 'removeDeviceFromConsole')
+
+  const removeButton = page.getByRole('button', { name: 'Remove from this device' })
+  const advisory = page.getByRole('alert').filter({ hasText: RATE_LIMIT_ALERT }).first()
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    await removeButton
+      .or(advisory)
+      .first()
+      .waitFor({ state: 'visible', timeout: CONSOLE_READY_TIMEOUT_MS })
+      .catch(rethrowUnlessTimeout)
+
+    if (await removeButton.isVisible()) break
+
+    if (attempt === maxAttempts) {
+      // Outcome vocabulary only: no DOM text, URLs, or tokens.
+      const outcome = (await advisory.isVisible())
+        ? 'the rate-limit advisory was showing'
+        : 'neither the remove button nor the rate-limit advisory rendered'
+      throw new Error(
+        `the guardian console never showed the remove-device button after ${maxAttempts} ` +
+          `attempts (${outcome}); the device grant is still live and the afterAll ` +
+          'backstop is now the only cleanup. Check the run for unpaced navigations ' +
+          'before blaming the console.'
+      )
+    }
+    await page.waitForTimeout(rateLimitDelayMs(attempt, null))
+    await gotoResilient(page, GUARDIAN_CONSOLE_PATH)
+    await options.unlockGate()
+  }
+
+  await removeButton.click()
   const confirm = page.getByRole('dialog', { name: 'Remove this device?' })
   await expect(confirm).toBeVisible()
   await confirm.getByRole('button', { name: 'Remove device', exact: true }).click()

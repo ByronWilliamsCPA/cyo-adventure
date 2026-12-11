@@ -183,7 +183,9 @@ test.describe('kid access via a real device grant', () => {
     await gotoResilient(sharedPage, '/guardian')
     await unlockAdultGateIfPresent(sharedPage)
 
-    await removeDeviceFromConsole(sharedPage)
+    await removeDeviceFromConsole(sharedPage, {
+      unlockGate: () => unlockAdultGateIfPresent(sharedPage),
+    })
     const stored = await sharedPage.evaluate(
       (key) => window.localStorage.getItem(key),
       DEVICE_GRANT_KEY

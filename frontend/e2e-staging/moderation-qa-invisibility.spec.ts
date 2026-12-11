@@ -416,10 +416,23 @@ test.describe('moderation QA corpus containment on staging', () => {
     })
 
     test('the guardian revokes the device authorization', async () => {
+      // Sized for the remove button's rate-limit retry (up to three looks, each
+      // with a backoff capped at RETRY_AFTER_CAP_MS and a paced reload) plus the
+      // confirm round trip: the tier's 30s default timed out on staging run
+      // 48890352628. A run that never trips the limiter takes the same few seconds.
+      test.setTimeout(120_000)
+
+      // Paced explicitly, on top of the pace inside gotoResilient: the previous test
+      // ends on in-app route changes that already spent request budget, so this
+      // spends one extra MIN_NAV_GAP_MS of headroom in the 60 rpm window before
+      // the console's mount fetches (/v1/me plus the device-grant lookup).
+      await paceNavigation(sharedPage)
       await gotoResilient(sharedPage, '/guardian')
       await unlockParentalGateIfPresent(sharedPage, 'guardian')
 
-      await removeDeviceFromConsole(sharedPage)
+      await removeDeviceFromConsole(sharedPage, {
+        unlockGate: () => unlockParentalGateIfPresent(sharedPage, 'guardian'),
+      })
       const stored = await sharedPage.evaluate(
         (key) => window.localStorage.getItem(key),
         DEVICE_GRANT_KEY
