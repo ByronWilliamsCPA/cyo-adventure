@@ -6,6 +6,7 @@ import { stagingStorageStatePath } from './support/auth-storage'
 import {
   createDeviceGrantMintState,
   readPersistedGrantId,
+  REVOKE_HOOK_TIMEOUT_MS,
   revokeDeviceGrantBackstop,
 } from './support/device-grant'
 import {
@@ -13,7 +14,7 @@ import {
   awaitDeviceAuthorized,
   removeDeviceFromConsole,
 } from '../e2e-support/device-grant-ui'
-import { gotoResilient, paceNavigation } from '../e2e-support/rate-limit'
+import { gotoResilient, paceNavigation, retryWhileRateLimited } from '../e2e-support/rate-limit'
 
 /**
  * The staging e2e half of the moderation QA corpus containment contract
@@ -48,6 +49,14 @@ import { gotoResilient, paceNavigation } from '../e2e-support/rate-limit'
 const DEVICE_GRANT_KEY = 'device_grant'
 const TEST_KID_NAME = 'Test Reader'
 const MQA_PREFIX = 'mqa_'
+
+/**
+ * Timeout for the kid-library test, which may retry a rate-limited list request
+ * (3 attempts, each a navigation plus a click, two waits of up to 20s between).
+ * Worst case is roughly 90s including gotoResilient's own backoff; 120s leaves
+ * headroom without letting a genuinely hung run sit for minutes.
+ */
+const KID_LIBRARY_TEST_TIMEOUT_MS = 120_000
 
 /**
  * The corpus ground truth, mirrored from
@@ -283,6 +292,9 @@ test.describe('moderation QA corpus containment on staging', () => {
       // Same best-effort DELETE backstop as kid-library-smoke.spec.ts, for the
       // same reason: if the explicit revoke test below never ran, do not leave
       // a live grant on shared staging.
+      // The backstop retries a rate-limited DELETE with bounded backoff, which
+      // can outlast the tier's 30s default; see REVOKE_HOOK_TIMEOUT_MS.
+      test.setTimeout(REVOKE_HOOK_TIMEOUT_MS)
       await revokeDeviceGrantBackstop(sharedPage, grantState, '[moderation-qa-invisibility]')
       await sharedPage.close()
     })
@@ -316,33 +328,54 @@ test.describe('moderation QA corpus containment on staging', () => {
     })
 
     test('the kid library response and render contain no mqa book', async () => {
-      await gotoResilient(sharedPage, '/kids')
-      await expect(
-        sharedPage.getByRole('heading', { name: "Who's reading?", level: 1 })
-      ).toBeVisible()
+      // Sized for up to three attempts (see retryWhileRateLimited below): each
+      // is a navigation plus a click, and each of the two waits between them is
+      // capped at RETRY_AFTER_CAP_MS (20s), so the tier's 30s default cannot
+      // hold the worst case. A run that never trips the limiter takes the same
+      // few seconds as before.
+      test.setTimeout(KID_LIBRARY_TEST_TIMEOUT_MS)
 
-      // Paced by hand for the same reason as kid-library-smoke.spec.ts: the
-      // in-app route change below fans out into the library list and
-      // recommendations fetches, spending request budget like a navigation.
-      await paceNavigation(sharedPage)
+      // #ASSUME: external resources: the backend's fixed 60 rpm/IP limiter can
+      // answer the library list with 429 late in this serial tier (staging run
+      // 48814553446). The SAME logical request is retried, by re-running the
+      // whole profile-picker click, rather than replayed over HTTP: nothing
+      // sensitive is read off the request, and the render assertions below run
+      // against the page the successful attempt produced, not the "We lost the
+      // bookshelf" page a 429 leaves behind. Only a 429 is retried; any other
+      // status falls through to the assertion below unchanged.
+      // #VERIFY: the status assertion after this call is what keeps a 429 that
+      // never clears from reaching the containment assertions, so it must stay
+      // directly between this call and the JSON read.
+      const response = await retryWhileRateLimited(sharedPage, 'kid library list', async () => {
+        await gotoResilient(sharedPage, '/kids')
+        await expect(
+          sharedPage.getByRole('heading', { name: "Who's reading?", level: 1 })
+        ).toBeVisible()
 
-      // Arm the capture BEFORE the click: the library list request fires during
-      // the route change. The `?` keeps this from matching the versioned
-      // /api/v1/library/{...} blob route.
-      // Audited in the #290 sweep and found safe: the profile-picker link click
-      // is the only action here that requests the kid library, and the
-      // route-change fan-out this file paces around (recommendations, etc.)
-      // does not hit /api/v1/library itself, so there is no second in-flight
-      // GET of the same shape for queue position to disambiguate.
-      const libraryResponse = sharedPage.waitForResponse(
-        (res) => res.url().includes('/api/v1/library?') && res.request().method() === 'GET'
-      )
-      await sharedPage.getByRole('link', { name: TEST_KID_NAME }).click()
-      await expect(sharedPage).toHaveURL(/\/library\//)
+        // Paced by hand for the same reason as kid-library-smoke.spec.ts: the
+        // in-app route change below fans out into the library list and
+        // recommendations fetches, spending request budget like a navigation.
+        await paceNavigation(sharedPage)
 
-      const response = await libraryResponse
+        // Arm the capture BEFORE the click: the library list request fires during
+        // the route change. The `?` keeps this from matching the versioned
+        // /api/v1/library/{...} blob route.
+        // Audited in the #290 sweep and found safe: the profile-picker link click
+        // is the only action here that requests the kid library, and the
+        // route-change fan-out this file paces around (recommendations, etc.)
+        // does not hit /api/v1/library itself, so there is no second in-flight
+        // GET of the same shape for queue position to disambiguate.
+        const libraryResponse = sharedPage.waitForResponse(
+          (res) => res.url().includes('/api/v1/library?') && res.request().method() === 'GET'
+        )
+        await sharedPage.getByRole('link', { name: TEST_KID_NAME }).click()
+        await expect(sharedPage).toHaveURL(/\/library\//)
+        return libraryResponse
+      })
+
       // A 429 here would make the JSON assertion below fail confusingly; name
-      // the real cause instead. paceNavigation above is what prevents this.
+      // the real cause instead. Reached with a 429 only if every attempt above
+      // was rate-limited; paceNavigation above is what prevents that.
       expect(
         response.status(),
         'library list should not be rate-limited or erroring; see e2e-support/rate-limit.ts'
