@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 
 import {
   assertPositiveAttempts,
@@ -6,6 +6,7 @@ import {
   gotoResilient,
   RATE_LIMIT_ALERT,
   rateLimitDelayMs,
+  RETRY_AFTER_CAP_MS,
   rethrowUnlessTimeout,
 } from './rate-limit'
 
@@ -93,9 +94,38 @@ export interface RemoveDeviceOptions {
    * credentials-aware implementation.
    */
   unlockGate: () => Promise<void>
-  /** Total tries (first look plus reloads) before giving up. Defaults to 3. */
+  /**
+   * Total looks for the remove button (first look plus reloads) in one
+   * reveal pass before giving up. Defaults to 3.
+   */
   maxAttempts?: number
+  /**
+   * Total remove-and-confirm click attempts when the revoke itself comes back
+   * as the console's failure banner (a 429 on the DELETE). Defaults to 3.
+   */
+  maxClickAttempts?: number
 }
+
+/**
+ * Per-test timeout every caller of `removeDeviceFromConsole` must set.
+ *
+ * #CRITICAL: timing: sized from the helper's worst case, not its typical one.
+ * Worst case, in seconds, with the caller's own navigation first:
+ *   - caller's pace + `gotoResilient` + gate unlock before the call: ~25
+ *   - first reveal pass (3 looks x 10s CONSOLE_READY_TIMEOUT_MS, backoffs of
+ *     2s + 4s, two `gotoResilient` reloads at ~25s each): ~86
+ *   - 3 click attempts, each waiting up to DEVICE_REVOKE_TIMEOUT_MS (15s) for
+ *     the outcome, plus 2 waits of RETRY_AFTER_CAP_MS (20s) between them: ~85
+ *   - final assertions and the caller's localStorage read: ~5
+ * That sums to ~201s; 240s leaves ~39s of margin (about one more reload) for a
+ * slow runner. The typical run is a few seconds; a limiter hit on the DELETE
+ * costs ~20s per retry. Playwright's tier defaults (30s staging, 45s prod)
+ * cannot hold even one backoff.
+ * #VERIFY: re-derive this whenever CONSOLE_READY_TIMEOUT_MS,
+ * DEVICE_REVOKE_TIMEOUT_MS, RETRY_AFTER_CAP_MS or either attempt default
+ * changes, and keep it under the staging job's `timeout-minutes`.
+ */
+export const REMOVE_DEVICE_TEST_TIMEOUT_MS = 240_000
 
 /**
  * Removes this device's grant from the guardian console, through the two-step
@@ -148,11 +178,26 @@ export interface RemoveDeviceOptions {
  * the capped `rateLimitDelayMs`, reloads through `gotoResilient` (which also
  * paces the navigation), clears the gate again, and looks again, up to
  * `maxAttempts` passes, then throws an outcome-named error.
- * #VERIFY: if this still throws, the limiter window is saturated end to end
- * (see MIN_NAV_GAP_MS in rate-limit.ts); fix the tier's pacing upstream of this
- * helper rather than raising `maxAttempts`. Callers must give the test a
- * timeout that fits the worst case (about 100s at the default); the tier's 30s
- * default cannot hold a single backoff and reload.
+ *
+ * #CRITICAL: timing: the DELETE behind the confirm click is rate-limited too.
+ * Once the button was found, staging run 48900729555 clicked through and the
+ * app's own DELETE was answered 429, so the console rendered its failure banner
+ * and the helper threw while the grant stayed live. The short console backoffs
+ * (2s, 4s) cannot clear a 60s sliding window; the backstop in the same run
+ * cleared it with a single RETRY_AFTER_CAP_MS (20s) pause. So a failure banner
+ * after the confirm is treated as a retryable limiter outcome: wait
+ * RETRY_AFTER_CAP_MS, then repeat the flow (a failed revoke leaves the grant
+ * live and the console on its authorized branch, and the revoke is idempotent,
+ * so repeating is safe), up to `maxClickAttempts` clicks in total. If the
+ * confirm dialog is still open the retry only re-clicks the confirm; otherwise
+ * it re-runs the reveal pass above, which reloads and re-unlocks the console
+ * when the button is gone. Every attempt failing throws an outcome-only error
+ * naming the attempt count.
+ * #VERIFY: if all attempts still show the banner, the DELETE failed for a
+ * reason a pause cannot fix (a 5xx, or a window saturated end to end); do not
+ * raise `maxClickAttempts` before checking the backend. Callers must set
+ * `test.setTimeout(REMOVE_DEVICE_TEST_TIMEOUT_MS)`, whose arithmetic assumes
+ * the defaults here.
  *
  * @param page - A page already on `/guardian` with the AdultGate cleared.
  * @param options - See `RemoveDeviceOptions`.
@@ -161,10 +206,62 @@ export async function removeDeviceFromConsole(
   page: Page,
   options: RemoveDeviceOptions
 ): Promise<void> {
-  const maxAttempts = options.maxAttempts ?? 3
-  assertPositiveAttempts(maxAttempts, 'removeDeviceFromConsole')
+  const maxClickAttempts = options.maxClickAttempts ?? 3
+  assertPositiveAttempts(maxClickAttempts, 'removeDeviceFromConsole')
 
   const removeButton = page.getByRole('button', { name: 'Remove from this device' })
+  const confirm = page.getByRole('dialog', { name: 'Remove this device?' })
+  const cta = page.getByRole('button', { name: 'Set up this device for your kids' })
+  const revokeFailed = page.getByText(DEVICE_ACTION_FAILED)
+
+  for (let click = 1; click <= maxClickAttempts; click++) {
+    // After a failed revoke the dialog may still be open; if so, only the
+    // confirm needs repeating. Otherwise (first pass, or the dialog closed)
+    // find the button again, reloading if the console lost it.
+    if (!(await confirm.isVisible())) {
+      await revealRemoveButton(page, removeButton, options)
+      await removeButton.click()
+      await expect(confirm).toBeVisible()
+    }
+    await confirm.getByRole('button', { name: 'Remove device', exact: true }).click()
+
+    await expect(cta.or(revokeFailed).first()).toBeVisible({
+      timeout: DEVICE_REVOKE_TIMEOUT_MS,
+    })
+    if (!(await revokeFailed.isVisible())) break
+
+    if (click === maxClickAttempts) {
+      throw new Error(
+        `the console reported a failed device-grant revoke on all ${maxClickAttempts} ` +
+          'attempts; the grant is still live on the backend and the afterAll backstop ' +
+          'is now the only thing that will clean it up'
+      )
+    }
+    await page.waitForTimeout(RETRY_AFTER_CAP_MS)
+  }
+
+  await expect(
+    revokeFailed,
+    'the console reported a failed device-grant revoke; the grant is still live ' +
+      'on the backend and the afterAll backstop is now the only thing that will ' +
+      'clean it up'
+  ).not.toBeVisible()
+  await expect(cta).toBeVisible()
+}
+
+/**
+ * Waits for the console's remove button, reloading through the rate limiter's
+ * advisory. Returns once the button is visible; throws an outcome-only error
+ * after `options.maxAttempts` (default 3) looks. See `removeDeviceFromConsole`
+ * for the timing rationale.
+ */
+async function revealRemoveButton(
+  page: Page,
+  removeButton: Locator,
+  options: RemoveDeviceOptions
+): Promise<void> {
+  const maxAttempts = options.maxAttempts ?? 3
+  assertPositiveAttempts(maxAttempts, 'removeDeviceFromConsole')
   const advisory = page.getByRole('alert').filter({ hasText: RATE_LIMIT_ALERT }).first()
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -174,7 +271,7 @@ export async function removeDeviceFromConsole(
       .waitFor({ state: 'visible', timeout: CONSOLE_READY_TIMEOUT_MS })
       .catch(rethrowUnlessTimeout)
 
-    if (await removeButton.isVisible()) break
+    if (await removeButton.isVisible()) return
 
     if (attempt === maxAttempts) {
       // Outcome vocabulary only: no DOM text, URLs, or tokens.
@@ -192,24 +289,6 @@ export async function removeDeviceFromConsole(
     await gotoResilient(page, GUARDIAN_CONSOLE_PATH)
     await options.unlockGate()
   }
-
-  await removeButton.click()
-  const confirm = page.getByRole('dialog', { name: 'Remove this device?' })
-  await expect(confirm).toBeVisible()
-  await confirm.getByRole('button', { name: 'Remove device', exact: true }).click()
-
-  const cta = page.getByRole('button', { name: 'Set up this device for your kids' })
-  const revokeFailed = page.getByText(DEVICE_ACTION_FAILED)
-  await expect(cta.or(revokeFailed).first()).toBeVisible({
-    timeout: DEVICE_REVOKE_TIMEOUT_MS,
-  })
-  await expect(
-    revokeFailed,
-    'the console reported a failed device-grant revoke; the grant is still live ' +
-      'on the backend and the afterAll backstop is now the only thing that will ' +
-      'clean it up'
-  ).not.toBeVisible()
-  await expect(cta).toBeVisible()
 }
 
 export interface AuthorizeDeviceOptions {
