@@ -13,6 +13,7 @@ import {
   authorizeDeviceFromConsole,
   awaitDeviceAuthorized,
   removeDeviceFromConsole,
+  REMOVE_DEVICE_TEST_TIMEOUT_MS,
 } from '../e2e-support/device-grant-ui'
 import { gotoResilient, paceNavigation, retryWhileRateLimited } from '../e2e-support/rate-limit'
 
@@ -416,11 +417,12 @@ test.describe('moderation QA corpus containment on staging', () => {
     })
 
     test('the guardian revokes the device authorization', async () => {
-      // Sized for the remove button's rate-limit retry (up to three looks, each
-      // with a backoff capped at RETRY_AFTER_CAP_MS and a paced reload) plus the
-      // confirm round trip: the tier's 30s default timed out on staging run
-      // 48890352628. A run that never trips the limiter takes the same few seconds.
-      test.setTimeout(120_000)
+      // Sized for the worst case of the remove flow: a rate-limited console reveal
+      // plus up to three confirm clicks with a RETRY_AFTER_CAP_MS pause between each
+      // (staging runs 48890352628 and 48900729555). The arithmetic lives on
+      // REMOVE_DEVICE_TEST_TIMEOUT_MS. A run that never trips the limiter takes the
+      // same few seconds as before.
+      test.setTimeout(REMOVE_DEVICE_TEST_TIMEOUT_MS)
 
       // Paced explicitly, on top of the pace inside gotoResilient: the previous test
       // ends on in-app route changes that already spent request budget, so this

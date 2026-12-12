@@ -6,6 +6,7 @@ import {
   authorizeDeviceFromConsole,
   awaitDeviceAuthorized,
   removeDeviceFromConsole,
+  REMOVE_DEVICE_TEST_TIMEOUT_MS,
 } from '../e2e-support/device-grant-ui'
 import { gotoResilient, paceNavigation } from '../e2e-support/rate-limit'
 
@@ -178,6 +179,11 @@ test.describe('kid access via a real device grant', () => {
   })
 
   test('the guardian revokes the device authorization', async () => {
+    // The remove flow retries a rate-limited console and a rate-limited DELETE
+    // with bounded pauses; the tier's 45s default cannot hold its worst case.
+    // A run that never trips the limiter takes the same few seconds as before.
+    test.setTimeout(REMOVE_DEVICE_TEST_TIMEOUT_MS)
+
     // Crossing into /kids parked the AdultGate (DeviceAuthorizedRoute calls
     // parkAdultGate), so this navigation lands cold and needs a re-unlock.
     await gotoResilient(sharedPage, '/guardian')
