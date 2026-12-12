@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- version list -->
 
+## [0.92.2] - 2026-12-12
+
+### Bug Fixes
+
+- **e2e**: Keep the service worker off navigations and harden the device-grant step
+  ([#897](https://github.com/ByronWilliamsCPA/cyo-adventure/pull/897),
+  [`6d33566`](https://github.com/ByronWilliamsCPA/cyo-adventure/commit/6d33566e25498d0c0c2b761120b170d18276ee96))
+
+- **e2e**: Make staging revoke rate-limit resilient and backstop token independent of page state
+  ([#901](https://github.com/ByronWilliamsCPA/cyo-adventure/pull/901),
+  [`81413e3`](https://github.com/ByronWilliamsCPA/cyo-adventure/commit/81413e35d1346453787995ee95553f576ae36e4d))
+
+- **e2e**: Retry the staging device revoke when its DELETE is rate limited
+  ([#902](https://github.com/ByronWilliamsCPA/cyo-adventure/pull/902),
+  [`48760d6`](https://github.com/ByronWilliamsCPA/cyo-adventure/commit/48760d67ff9e9b86db059105fba0e2ad777e3933))
+
+- **e2e**: Survive the 429 limiter in teardown and the kid library read
+  ([#900](https://github.com/ByronWilliamsCPA/cyo-adventure/pull/900),
+  [`69b9ae1`](https://github.com/ByronWilliamsCPA/cyo-adventure/commit/69b9ae1141d8ec114728ed6ac08c61956ff01bec))
+
+- **e2e**: Wait for the device-grant mint outcome instead of a 5s default
+  ([#899](https://github.com/ByronWilliamsCPA/cyo-adventure/pull/899),
+  [`139bcf1`](https://github.com/ByronWilliamsCPA/cyo-adventure/commit/139bcf1e33120c1e9bafa8986bdfd82f11073267))
+
+
 ## [0.92.1] - 2026-12-08
 
 ### Bug Fixes
@@ -3828,6 +3853,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Safety dependency vulnerability scanning
 - Pre-commit hooks for security validation
 
+[0.92.2]: https://github.com/ByronWilliamsCPA/cyo-adventure/compare/v0.92.1...v0.92.2
 [0.92.1]: https://github.com/ByronWilliamsCPA/cyo-adventure/compare/v0.92.0...v0.92.1
 [0.92.0]: https://github.com/ByronWilliamsCPA/cyo-adventure/compare/v0.91.0...v0.92.0
 [0.91.0]: https://github.com/ByronWilliamsCPA/cyo-adventure/compare/v0.90.0...v0.91.0
