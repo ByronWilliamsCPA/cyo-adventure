@@ -94,11 +94,9 @@ export default defineConfig({
   reporter: [['list'], ['json', { outputFile: JSON_REPORT_PATH }]],
   use: {
     baseURL: requireStagingBaseUrl(),
-    // The Pangolin "Basic Header Auth" credential is attached by
+    // The Pangolin resource access token headers are attached by
     // e2e-staging/support/gate-fixtures.ts (an origin-scoped route), not here:
-    // `httpCredentials` never reaches browser requests against a 401 without
-    // `WWW-Authenticate`, and `extraHTTPHeaders` would leak it to the Supabase
-    // host.
+    // `extraHTTPHeaders` would leak them to the Supabase host.
     // #CRITICAL: security: trace/screenshot/video are OFF for the whole
     // config, deliberately at the TOP LEVEL rather than on one project.
     // THIS REPOSITORY IS PUBLIC, so any workflow artifact is downloadable by
