@@ -67,8 +67,13 @@ jobs:
       E2E_STAGING_BASE_URL: ${{ secrets.E2E_STAGING_BASE_URL }}
       E2E_STAGING_GUARDIAN_PASSWORD: ${{ secrets.E2E_STAGING_GUARDIAN_PASSWORD }}
       E2E_STAGING_ADMIN_PASSWORD: ${{ secrets.E2E_STAGING_ADMIN_PASSWORD }}
-      E2E_STAGING_GATE_TOKEN_ID: ${{ secrets.E2E_STAGING_GATE_TOKEN_ID }}
-      E2E_STAGING_GATE_TOKEN: ${{ secrets.E2E_STAGING_GATE_TOKEN }}
+      # The Pangolin gate token (E2E_STAGING_GATE_TOKEN_ID / E2E_STAGING_GATE_TOKEN)
+      # is deliberately NOT set here. The self-hosted runner pins the staging
+      # hostname to Traefik (see homelab-infra services/cyo-github-runner), so
+      # the Pangolin gate is not on this job's path; the token headers are for
+      # off-LAN local runs only. Sending them here broke the service-worker spec
+      # (kws-public-urls.spec.ts), because the token request route hides
+      # service-worker answers (run 49217239461).
     steps:
       # step-security/harden-runner is not used here: it targets GitHub-hosted
       # runners and installs an agent that needs privileges an ephemeral

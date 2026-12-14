@@ -221,8 +221,12 @@ real family data.
 # Local manual run: copy .env.e2e-staging.example to .env.e2e-staging and fill in
 # E2E_STAGING_BASE_URL / E2E_STAGING_GUARDIAN_PASSWORD / E2E_STAGING_ADMIN_PASSWORD
 # (the passwords must match whatever scripts/seed_staging.py was run with)
-# Behind Pangolin Platform SSO, also set E2E_STAGING_GATE_TOKEN_ID / E2E_STAGING_GATE_TOKEN
-# (a Pangolin resource access token; set both or neither). Get the pair in the Pangolin
+# Only when running from OUTSIDE the LAN (the public Cloudflare/Pangolin path, behind Platform
+# SSO), also set E2E_STAGING_GATE_TOKEN_ID / E2E_STAGING_GATE_TOKEN (a Pangolin resource access
+# token; set both or neither). CI does NOT set them: the self-hosted runner pins the staging
+# hostname to Traefik, so the gate is not on its path. While they are set, the KWS
+# service-worker spec (kws-public-urls.spec.ts) is skipped, because the token request route
+# hides service-worker answers; run that spec from the LAN with them unset. Get the pair in the Pangolin
 # dashboard: left sidebar "Shareable Links", create a link for the `cyo-staging` resource
 # with "Never expire". The Token ID is 8 characters; the Token is a separate 26-character
 # value shown once. They are sent as the P-Access-Token-Id / P-Access-Token headers to the
