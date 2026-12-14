@@ -1,5 +1,7 @@
+import { expect, test } from '@playwright/test'
 import type { Page, Response } from '@playwright/test'
-import { expect, test } from './support/gate-fixtures'
+
+import { optionalStagingGateToken } from './support/staging-env'
 
 import { PRIVACY_PATH, SUPPORT_PATH } from '../src/routes'
 import { assertPositiveAttempts, backoffDelayMs, paceNavigation } from '../e2e-support/rate-limit'
@@ -128,6 +130,17 @@ async function waitForServiceWorkerActive(page: Page, timeout = 20_000): Promise
 
 test.describe('KWS-registered public URLs resolve for a signed-out client', () => {
   test.describe.configure({ mode: 'serial' })
+
+  // Deliberately plain `@playwright/test`, not `./support/gate-fixtures`: the
+  // gate fixture's `context.route` hides service-worker answers, and this
+  // spec exists to observe them. Skipped as a whole block when a gate token
+  // is configured (an off-LAN run); `beforeAll` does not run for a block
+  // whose tests are all skipped.
+  test.skip(
+    optionalStagingGateToken() !== undefined,
+    'service worker behaviour cannot be observed through the gate-token request route; ' +
+      'run this spec from the LAN path (no E2E_STAGING_GATE_TOKEN*)'
+  )
 
   let sharedPage: Page
 

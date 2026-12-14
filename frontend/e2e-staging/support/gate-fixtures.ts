@@ -33,17 +33,24 @@ import { optionalStagingGateToken, requireStagingBaseUrl } from './staging-env'
  * #ASSUME: external resources: the header names `P-Access-Token-Id` and
  * `P-Access-Token` are Pangolin's defaults. They were live-verified on
  * 2026-12-13 against cyo-staging for both page loads and an API call that
- * carried its own `Authorization: Bearer` header. Separately,
- * `BrowserContext.route` does not see requests that a service worker
- * initiates itself; this suite assumes none go to the gated origin without a
- * page-originated request behind them (the gate covers navigations and page
- * fetches, which are what the specs drive).
+ * carried its own `Authorization: Bearer` header.
  * #VERIFY: if Pangolin is upgraded or the resource's header names are
  * changed, re-check that `/` and `/api/v1/health/ready` return 200 with the
- * two headers and 401 without them. If a spec ever depends on a
- * service-worker-initiated fetch to the staging origin (a Workbox precache or
- * runtime route), confirm it succeeds through the gate, or set
- * `serviceWorkers: 'block'` for that project.
+ * two headers and 401 without them.
+ *
+ * Service workers (observed, not assumed): a context with this route hides
+ * service-worker answers, so `response.fromServiceWorker()` is false for
+ * every navigation (CI run 49217239461: the `/privacy` positive control in
+ * `kws-public-urls.spec.ts` failed with expected true, got false, and the two
+ * serial tests after it were skipped). That spec therefore imports plain
+ * `@playwright/test` instead of this module and skips itself when a gate
+ * token is configured. Any new spec that must observe real service-worker
+ * behaviour has to do the same.
+ *
+ * CI does not set the token: the self-hosted runner pins the staging hostname
+ * to Traefik (homelab-infra `services/cyo-github-runner`), bypassing
+ * Cloudflare and Pangolin, so the gate is not on that path. The token is for
+ * runs from outside the LAN only.
  */
 export { expect }
 
