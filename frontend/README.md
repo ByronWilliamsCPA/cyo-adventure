@@ -221,6 +221,12 @@ real family data.
 # Local manual run: copy .env.e2e-staging.example to .env.e2e-staging and fill in
 # E2E_STAGING_BASE_URL / E2E_STAGING_GUARDIAN_PASSWORD / E2E_STAGING_ADMIN_PASSWORD
 # (the passwords must match whatever scripts/seed_staging.py was run with)
+# Behind Pangolin Platform SSO, also set E2E_STAGING_GATE_TOKEN_ID / E2E_STAGING_GATE_TOKEN
+# (a Pangolin resource access token; set both or neither). Get the pair in the Pangolin
+# dashboard: left sidebar "Shareable Links", create a link for the `cyo-staging` resource
+# with "Never expire". The Token ID is 8 characters; the Token is a separate 26-character
+# value shown once. They are sent as the P-Access-Token-Id / P-Access-Token headers to the
+# staging origin only, so the app's own Authorization: Bearer calls are untouched.
 cd frontend && npm run test:e2e:staging
 ```
 

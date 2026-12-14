@@ -1,5 +1,5 @@
 import type { Page, Response } from '@playwright/test'
-import { expect, test } from '@playwright/test'
+import { expect, test } from './support/gate-fixtures'
 
 import { PRIVACY_PATH, SUPPORT_PATH } from '../src/routes'
 import { assertPositiveAttempts, backoffDelayMs, paceNavigation } from '../e2e-support/rate-limit'

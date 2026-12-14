@@ -1,9 +1,10 @@
 import { readFileSync } from 'node:fs'
 
-import { expect, type Page, test as setup } from '@playwright/test'
+import type { Page } from '@playwright/test'
 
 import { signInAsStagingTestUser } from './support/auth'
 import { stagingStorageStatePath } from './support/auth-storage'
+import { expect, test as setup } from './support/gate-fixtures'
 import { TOKEN_STORAGE_KEY } from '../src/auth/tokenStorageKey'
 
 /**

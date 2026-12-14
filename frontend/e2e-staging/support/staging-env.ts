@@ -61,3 +61,39 @@ export function requireStagingCredentials(role: 'guardian' | 'admin'): {
   }
   return { email, password }
 }
+
+export interface StagingGateToken {
+  id: string
+  token: string
+}
+
+/**
+ * Resolves the optional Pangolin resource access token (a "Shareable Link"
+ * token pair) that lets a non-browser client past the staging site's
+ * Platform SSO, which answers 401 to anything that is not an interactive
+ * browser session.
+ *
+ * Optional on purpose: a local run against a staging origin with no gate
+ * keeps working with both variables unset, and this returns `undefined`.
+ * Setting only one of the pair is always a misconfiguration, so it throws,
+ * naming the variable that is missing. The error text never includes either
+ * value.
+ */
+export function optionalStagingGateToken(): StagingGateToken | undefined {
+  const id = process.env.E2E_STAGING_GATE_TOKEN_ID
+  const token = process.env.E2E_STAGING_GATE_TOKEN
+  if (!id && !token) {
+    return undefined
+  }
+  if (!id) {
+    throw new Error(
+      'E2E_STAGING_GATE_TOKEN_ID not set while E2E_STAGING_GATE_TOKEN is. Set both or neither.'
+    )
+  }
+  if (!token) {
+    throw new Error(
+      'E2E_STAGING_GATE_TOKEN not set while E2E_STAGING_GATE_TOKEN_ID is. Set both or neither.'
+    )
+  }
+  return { id, token }
+}
