@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- version list -->
 
+## [0.92.3] - 2026-12-15
+
+### Bug Fixes
+
+- **e2e-staging**: Authenticate the Pangolin gate with a resource access token
+  ([#904](https://github.com/ByronWilliamsCPA/cyo-adventure/pull/904),
+  [`67b2e3c`](https://github.com/ByronWilliamsCPA/cyo-adventure/commit/67b2e3cf6cb1a5976cd4a378199e8ef3555cc11f))
+
+- **e2e-staging**: Stop sending the gate token from CI and skip the SW spec when it is set
+  ([#906](https://github.com/ByronWilliamsCPA/cyo-adventure/pull/906),
+  [`86140c5`](https://github.com/ByronWilliamsCPA/cyo-adventure/commit/86140c5029bc07c4bddbe4e203947cd40637f3d7))
+
+
 ## [0.92.2] - 2026-12-12
 
 ### Bug Fixes
@@ -3853,6 +3866,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Safety dependency vulnerability scanning
 - Pre-commit hooks for security validation
 
+[0.92.3]: https://github.com/ByronWilliamsCPA/cyo-adventure/compare/v0.92.2...v0.92.3
 [0.92.2]: https://github.com/ByronWilliamsCPA/cyo-adventure/compare/v0.92.1...v0.92.2
 [0.92.1]: https://github.com/ByronWilliamsCPA/cyo-adventure/compare/v0.92.0...v0.92.1
 [0.92.0]: https://github.com/ByronWilliamsCPA/cyo-adventure/compare/v0.91.0...v0.92.0
