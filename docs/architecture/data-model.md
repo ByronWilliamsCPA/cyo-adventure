@@ -996,7 +996,7 @@ jobs and cleared once the human-authored fill is imported.
 | provider | VARCHAR(120) NULL | Provider name |
 | prompt_version | VARCHAR(120) NULL | |
 | report | JSONB NULL | Full `GenerationOutcome` JSON |
-| authoring_metadata | JSONB NULL | Skeleton-fill metadata (skeleton_slug, theme_brief, review stage model overrides); NULL for `fresh_generation` jobs |
+| authoring_metadata | JSONB NULL | What the authoring plan chose. Skeleton fill: skeleton_slug, theme_brief, review stage model overrides. Route map (ADR-033): route_map_slug and route_map_band in place of skeleton_slug, plus an optional prose_provider and prose_model. NULL for `fresh_generation` jobs |
 | storybook_id | VARCHAR(120) NULL | **Not a FK** (see note) |
 | version | INT NULL | Storybook version produced |
 | error | VARCHAR(512) NULL | Short error on failure |

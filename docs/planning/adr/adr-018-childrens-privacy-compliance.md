@@ -194,7 +194,9 @@ be read as claiming the latter.
      free-trains, free-publishes-prompts). That guardrail reaches the OpenRouter route only;
      the built and admin-selectable direct-Anthropic leg bypasses it, which ADR-003's
      amendment records as an open item rather than a closed control. See ADR-003's 2026-07-28
-     amendment for the full state and its limits. What the generation leg still carries is a
+     amendment for the full state and its limits. **Update 2026-12-25**: family requests may use the
+     direct-Anthropic leg again ([ADR-033](./adr-033-route-map-authoring.md)), so its terms tier has
+     to be confirmed before the first real one. What the generation leg still carries is a
      coarse age band, guardian-set `banned_themes` and content-flag caps, and free-typed
      premise text carried through verbatim, so it is **identifier-free, not PII-free**, and its
      terms still belong in the P7-08 record.

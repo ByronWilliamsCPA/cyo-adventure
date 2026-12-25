@@ -414,6 +414,13 @@ particular rests on optionality rather than on any measured ranking, and says so
 **Ruled 2026-08-23, provisionally.** The measurement that preceded the ruling is kept below,
 because the ruling deliberately does not rest on it.
 
+> **Amended 2026-12-25 by the owner.** Kid and guardian requests may also use **Anthropic directly**.
+> The ruling below forbade it because the only account then was the owner's subscription. There is now
+> an API key with monthly credits, which the code reads as `ANTHROPIC_API_KEY`. The subscription itself
+> stays off limits. The lane rule keeps its enforcement point (`FAMILY_LANE_PROVIDERS`), so a provider
+> added later is refused until it is ruled on. Reasons, retention, and the account check that comes
+> first: [ADR-033](./adr/adr-033-route-map-authoring.md), section 6.
+
 | Lane | Triggered by | Provider | Model |
 | --- | --- | --- | --- |
 | Fill | kid or guardian request | OpenRouter or Modal | `deepseek/deepseek-v4-pro`, **provisional** |

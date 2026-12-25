@@ -8,6 +8,8 @@
 '                                                   pipeline: generate_story();
 '                                                   also fill_skeleton() for
 '                                                   the skeleton_fill method)
+'   src/cyo_adventure/generation/route_map/       (ADR-033 route_map method:
+'                                                   write_route_map_story())
 '   src/cyo_adventure/generation/reading_level_loop.py (Stage D: measure ->
 '                                                   re-prompt -> re-measure ->
 '                                                   re-gate. Its own budget,
@@ -139,6 +141,8 @@ package "Generation Pipeline" #FFF3E0 {
 
   component "Stage-1 Fidelity Gate\ngeneration/fidelity_gate.py + fidelity.py\nrun_stage1_gate(): pure-code checks\n(fidelity.py), then one semantic\nbeats-check; called by orchestrator.py\n(skeleton_fill path) and\nimport_story.py's resume path" as fidelity_gate #FFE0B2
 
+  component "Route-map Authoring\ngeneration/route_map/\nwrite_route_map_story() [route_map method, ADR-033]\nplan -> write -> gate -> follow every route -> mend.\nReads a skeleton's bare layout, none of its text" as route_map #FFE0B2
+
   component "Series Continuation\ngeneration/series_link.py\nAnchorContext, book_index\nassignment (WS-G)" as series_link #FFE0B2
 
   package "Provider Layer" #F3E5F5 {
@@ -167,7 +171,7 @@ package "Generation Pipeline" #FFF3E0 {
 
   component "RQ Queue\ngeneration/queue.py\nenqueue_generation()" as queue #E0E0E0
 
-  component "RQ Worker\ngeneration/worker.py\nasync, per job; selects\nfresh_generation vs skeleton_fill" as worker_comp #FFF8E1
+  component "RQ Worker\ngeneration/worker.py\nasync, per job; selects\nfresh_generation, skeleton_fill\nor route_map" as worker_comp #FFF8E1
 
 }
 
@@ -240,7 +244,13 @@ note right of orchestrator
   max_repairs budget as structural repair above
   (no separate outer loop).
 
-  Outcome (either method):
+  route_map (generation/route_map/pipeline.py):
+  plans a new story on a skeleton's layout, checks
+  the plan along every route in code, writes, runs
+  the same gate, then has the planning model follow
+  the routes and mends the pages that do not fit.
+
+  Outcome (every method):
     gate clean, not safety_flagged  -> "passed"
     gate clean, safety_flagged       -> "needs_review"
     blocked after exhausting repairs -> "needs_review"
@@ -288,6 +298,10 @@ end note
 
 queue --> worker_comp : "job_id"
 worker_comp --> orchestrator : "generate_story(brief, provider, pii)\nor fill_skeleton(...)"
+worker_comp --> route_map : "make_route_map_book()\n(route_map jobs)"
+route_map --> pii : "provider.complete()\n(three roles: plan, prose, check)"
+route_map --> gate : "run_gate(doc)\nafter writing and after each mend"
+route_map --> reading_level_loop : "Stage D, same budget rules"
 worker_comp --> events : "GENERATION_STARTED (running)\nGENERATION_FINISHED (terminal)"
 worker_comp --> persist : "persist_storybook()\n(persist-eligible outcome)"
 persist --> pg : "INSERT Storybook +\nStorybookVersion"

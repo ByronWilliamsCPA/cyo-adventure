@@ -116,7 +116,8 @@ your or your child's information for their own purposes; each acts on our instru
 [COUNSEL: this processor-only claim is asserted for every vendor below, but
 `processor-dpa-checklist.md` shows several DPAs not yet executed and open questions on specific
 vendors (OpenRouter's account-wide Zero Data Retention setting and whether it covers every
-downstream model provider it routes to; which Anthropic terms tier this account is on). The
+downstream model provider it routes to; which Anthropic terms tier this account is on, which matters
+more since 2026-12-25, when family requests became able to use the direct Anthropic leg). The
 Google Perspective question that stood here is moot as of 2026-08-26: PR #764 retired that leg,
 so Perspective is no longer a recipient and needs no DPA coverage going forward (issue #659).
 Please confirm whether this

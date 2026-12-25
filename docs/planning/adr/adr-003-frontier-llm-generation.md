@@ -745,6 +745,10 @@ the primary model is now set by a provisional ruling rather than by a measured y
 
 - The OpenRouter-preferred routing established by the 2026-07-28 amendment is unchanged. Nothing
   here reintroduces a direct-vendor leg on the family lane; it narrows what that lane may reach.
+  **Superseded in part 2026-12-25**: the owner has an Anthropic API key, which the reason above did
+  not cover, and family requests may now use the direct leg. OpenRouter stays the default. See
+  [ADR-033](./adr-033-route-map-authoring.md), section 6, for the retention difference and the
+  account check it needs first.
 - The minors' content data-handling constraint recorded above is unchanged, and DeepSeek models are
   reached through OpenRouter under the same zero-data-retention posture as any other slug there.
 - The mandatory human approval gate is untouched.

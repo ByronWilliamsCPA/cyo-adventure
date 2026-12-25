@@ -74,7 +74,7 @@ While the gate is blocked and `attempts < max_repairs` (default 3):
 
 ## Skeleton Fill (alternate method)
 
-Fresh three-stage generation (`generate_story()`) is one of two methods. The other,
+Fresh three-stage generation (`generate_story()`) is one of three methods. The second,
 `fill_skeleton()` (`orchestrator.py`, driven by `worker.py::_run_skeleton_fill`), fills a
 pre-authored skeleton library file's `<<FILL ...>>` directives instead of building a
 story graph from scratch. It runs its own bounded Stage-1 fidelity gate and repair loop
@@ -85,6 +85,38 @@ skeleton *selection* happens earlier, at plan time in
 `awaiting_manual_fill` for an offline human/skill fill and resumed later via
 `generation/import_story.py`. See
 [component-generation](diagrams/component-generation.svg) for both methods.
+
+## Route Map (alternate method)
+
+`method="route_map"` ([ADR-033](../planning/adr/adr-033-route-map-authoring.md)) takes a skeleton's
+layout and none of its text. The code is in `generation/route_map/`; the worker calls
+`make_route_map_book()`, which calls `write_route_map_story()`.
+
+1. **Plan.** `mapping.py` reduces the skeleton to numbered pages, links, word targets, endings, and
+   how much each choice changes. One call plans a whole new story on it. `facts.py` then follows every
+   route in code and lists each page that needs something a route never told the reader; the planner
+   repairs those. A plan that does not cover the map fails the job before anything is written; a need
+   that is still unmet is dropped and left to step 4.
+2. **Write.** Pages are written in large batches, each with the story's shared plan, the plans of its
+   own pages, and what happened on the pages that lead into them.
+3. **Gate and Stage D.** `run_gate()` is unchanged. `run_reading_level_loop()` runs with `only_simplify`,
+   so it never makes an easy page harder.
+4. **Follow the routes.** The planning model reads the finished book along its routes and lists pages
+   that do not fit, each with the page to change, which may be an earlier one. The writing model mends
+   them, and the check reads them again. At most two mends.
+
+The result goes into the job report and the version's validation report under `route_map`: the layout
+used, a short card for the shelf, and the outcome of the route check (`clean`, `mended`, `slips_left`,
+`not_confirmed`, `not_run`). Editing a page or adopting a moderation repair turns a good result into
+`not_confirmed`, and so does a fault the check reported in a form nobody can read. The reviewer sees it
+on the review page, next to an `RM-2` note for each page that is still too short, too long, has options
+that do not fit, or carries a page number. Those notes stay until the page itself is edited. It informs the reviewer and never
+blocks; the gate and the human approval do that, as for every other method.
+
+The planner is told what the family's shelf already holds. `library.py` describes the 40 newest
+published books the family can open, its own first: its own by their cards, and shared books from other
+families by title, themes and opening lines only. Unpublished drafts are never described to it, because a draft can still echo
+another child's own words.
 
 ## Provider Fallback Cascade
 
@@ -140,6 +172,7 @@ the row is still created and a 202 is returned (the job can be recovered by a sw
 | File | Purpose |
 |------|---------|
 | `src/cyo_adventure/generation/orchestrator.py` | `generate_story()` (three-stage) + `fill_skeleton()` (skeleton method) |
+| `src/cyo_adventure/generation/route_map/` | `write_route_map_story()` (route-map method, ADR-033) |
 | `src/cyo_adventure/generation/prompts.py` | `build_structure/prose/repair_prompt()` |
 | `src/cyo_adventure/generation/pii.py` | `assert_prompt_pii_safe()`, `PiiContext` |
 | `src/cyo_adventure/generation/guarded.py` | `PiiGuardedProvider` (structural PII wrapper) |

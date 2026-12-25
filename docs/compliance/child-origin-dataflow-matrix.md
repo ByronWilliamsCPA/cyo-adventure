@@ -256,8 +256,12 @@ repeated per event in Section 3.
 
 ### Anthropic (direct), generation leg (admin-selectable, bypasses guardrail)
 
-- **Purpose**: same generation role as OpenRouter, dispatched when `generation_provider="anthropic"`.
-  A separate, built code path.
+- **Purpose**: same generation role as OpenRouter, dispatched when `generation_provider="anthropic"`
+  or when an admin's authoring plan names an `anthropic` model. A separate, built code path.
+- **Opened to family requests 2026-12-25** ([ADR-033](../planning/adr/adr-033-route-map-authoring.md)).
+  From 2026-08-23 until then the lane rule refused this leg for any job a kid or guardian triggered,
+  so it could not receive a child's words. It now can. Every open item below was a question about a
+  leg no family job could reach; each is now a question about a live one.
 - **What it receives**: the same PII-guarded brief as the OpenRouter leg.
 - **Retention**: not covered by the OpenRouter workspace guardrail. This leg is a distinct, direct
   integration. Anthropic's own published retention practice (covered models, effective 2026-06-09):
@@ -274,7 +278,8 @@ repeated per event in Section 3.
   is itself relevant to whether this leg still qualifies as "retains no longer than necessary" under
   COPPA's internal-operations exception, and has not been assessed against that standard.
 - **Status**: outside the ZDR guardrail; 30-day default does not cover flagged content (up to 2/7
-  years); account tier unconfirmed.
+  years); account tier unconfirmed. **Confirm the tier before the first real family job**: nothing in
+  the code checks it.
 
 ### Google Gemini ("nano banana"), cover-art generation
 

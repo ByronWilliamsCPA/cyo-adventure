@@ -81,8 +81,9 @@ FastAPI backend (Python 3.14)
                  (CH = character.py, ADR-028, and it BLOCKS: run_gate()'s
                  blocked prefix set is CH/L1/L2/PL)
   - generation/: orchestrator (Stage A->B->C->D fresh_generation, or
-                 skeleton_fill via fill_skeleton; Stage D is the
-                 reading_level_loop and runs on BOTH), prompts, PII guard
+                 skeleton_fill via fill_skeleton, or route_map via
+                 route_map/ (ADR-033); Stage D is the
+                 reading_level_loop and runs on all three), prompts, PII guard
                  (guarded.PiiGuardedProvider wrapper), skeleton
                  catalog + cell-aware matching (WS-C PR2), series
                  continuation chaining (WS-G),
@@ -125,7 +126,7 @@ FastAPI backend (Python 3.14)
 
 ## Architecture Decision Records
 
-The table below lists all 29 ADRs in `docs/planning/adr/`; see that directory for the
+The table below lists all 33 ADRs in `docs/planning/adr/`; see that directory for the
 full decision records.
 
 | ADR | Title | Status |
@@ -159,3 +160,7 @@ full decision records.
 | [ADR-027](../planning/adr/adr-027-in-story-illustration.md) | In-story illustration (3-5 pilot) | Accepted |
 | [ADR-028](../planning/adr/adr-028-persistent-reader-characters.md) | Persistent reader characters | Accepted |
 | [ADR-029](../planning/adr/adr-029-web-accessibility-conformance.md) | Web accessibility conformance target and testing strategy | Accepted |
+| [ADR-030](../planning/adr/adr-030-engagement-correlation-privacy-review.md) | Children's-privacy review of the engagement-correlation analysis job | Proposed |
+| [ADR-031](../planning/adr/adr-031-first-party-friction-beacon.md) | Children's-privacy review of the first-party client friction beacon | Proposed |
+| [ADR-032](../planning/adr/adr-032-non-prod-self-hosted-supabase.md) | Self-hosted Supabase-equivalent stack for non-production environments | Accepted |
+| [ADR-033](../planning/adr/adr-033-route-map-authoring.md) | Route-map authoring: a new story on a proven layout | Accepted |

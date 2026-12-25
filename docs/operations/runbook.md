@@ -627,10 +627,10 @@ configured for a given environment, logs remain the only observability surface t
    ```
 
    The replacement provider must be one the family lane permits (`FAMILY_LANE_PROVIDERS` in
-   `generation/provider.py`: `openrouter` or `modal`; `mock` is a CI-only double). The worker
-   always calls `build_provider(..., lane="family")`, so rewriting to `anthropic` just swaps the
-   retirement error for a lane-rejection error. Accept, too, that this changes the job's recorded
-   provider attribution, which is what the raise was protecting.
+   `generation/provider.py`: `openrouter`, `modal`, or, since 2026-12-25, `anthropic`; `mock` is a
+   CI-only double), and the deployment must hold that provider's key: rewriting to `anthropic` with
+   `ANTHROPIC_API_KEY` unset swaps the retirement error for a missing-key error. Accept, too, that
+   this changes the job's recorded provider attribution, which is what the raise was protecting.
 
 ### 5.2 Provider outage or degraded generation quality
 

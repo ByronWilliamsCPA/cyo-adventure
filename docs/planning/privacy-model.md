@@ -329,6 +329,11 @@ The generation leg no longer gates dispatch. The reasoning, in the order it matt
    `generation_provider="anthropic"` and seeded in the admin allowlist) is built and bypasses
    the guardrail; confining production generation to the guarded route is an open item, not an
    existing control. Full state, limits, and that open item: ADR-003's 2026-07-28 amendment.
+   **Update 2026-12-25**: the lane rule of 2026-08-23 did confine family requests to the guarded
+   route. The owner has now lifted that for the direct Anthropic leg
+   ([ADR-033](./adr/adr-033-route-map-authoring.md)), so this reason holds only for a family request
+   that is routed through OpenRouter. On the direct leg, reasons 1 and 2 are the controls, reason 4
+   does not apply, and prompts are kept for 30 days by the vendor's published default.
 4. **A second, independent egress chokepoint now exists.** Key-level Sensitive Info
    Detection redacts email, phone, SSN, credit-card, and IP patterns request-side, outside
    our process and after `assert_prompt_pii_safe` has already hard-failed on the overlapping

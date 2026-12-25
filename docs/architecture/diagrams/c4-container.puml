@@ -50,7 +50,7 @@ rectangle "FastAPI Backend\n[Python 3.14, FastAPI, Pydantic v2]\nsrc/cyo_adventu
   rectangle "Storybook Domain\nstorybook/models.py\nstorybook/evaluator.py\nstorybook/condition.py" as storybook_dom #CCEECC
   rectangle "Player Engine\nplayer/engine.py\nRuntime Semantics v1 (pure)" as player_eng #CCEECC
   rectangle "Validator Gate\nvalidator/gate.py\nL1+Policy+L2+CH+RL+CG+SAFE layers\n(CH blocks; RL and CG never do)" as validator #CCEECC
-  rectangle "Generation Orchestrator\ngeneration/orchestrator.py\nfresh_generation (Stage A->B->C)\nor skeleton_fill (fill_skeleton)" as orchestrator #CCEECC
+  rectangle "Generation Orchestrator\ngeneration/orchestrator.py\nfresh_generation (Stage A->B->C),\nskeleton_fill (fill_skeleton),\nor route_map (route_map/, ADR-033)" as orchestrator #CCEECC
   rectangle "Moderation\nmoderation/pipeline.py, thresholds.py\nfidelity_review.py, repair.py" as moderation_comp #CCEECC
   rectangle "Publishing\npublishing/state_machine.py\napprove -> publish gate (ADR-005)" as publishing_comp #CCEECC
   rectangle "Pipeline Event Log\nevents/writer.py [WS-D]\nappend-only lifecycle audit" as events_comp #CCEECC
