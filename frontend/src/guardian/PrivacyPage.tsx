@@ -75,7 +75,7 @@ import { DeleteFamilySection } from './DeleteFamilySection'
  *   the account configuration enforces it rather than claiming a contractual
  *   guarantee: the DPA is still open in
  *   docs/compliance/processor-dpa-checklist.md.
- *   Reworded 2026-12-25, when the direct leg opened to family requests (ADR-030
+ *   Reworded 2026-12-25, when the direct leg opened to family requests (ADR-033
  *   and the amended D1 ruling). Until then a family's own book could not go that
  *   way, so "routed through one service" was true of it; now it can. "May keep
  *   what it receives for a limited time" is the published default recorded in
@@ -179,20 +179,20 @@ export function PrivacyPage() {
         human one is not optional or skippable.
       </p>
       <p>
-        Story writing reaches the AI in one of two ways. The first is through a routing service, and
-        our account with that service is configured so that what we send is{' '}
+        Most story writing reaches the AI through a routing service, and our account with that
+        service is configured so that what we send is{' '}
         <strong>not kept after the request and is not used to train models</strong>. That is
         enforced by the account we route through rather than by a promise in a contract we hope
         holds, which is the stronger of the two.
       </p>
       <p>
         Being exact about how far that reaches, because it is a setting on one route rather than a
-        rule about every company we deal with: the second way is that an administrator sends story
-        writing straight to the company that makes the writing model, and the pictures on the covers
-        are drawn by a different service again. Neither of those is covered by the setting above. A
-        company we send to directly may keep what it receives for a limited time, to check for
-        misuse. The check that stops a prompt carrying your children&apos;s names or contact details
-        applies whichever way it goes.
+        rule about every company we deal with: some story writing goes straight to another company
+        that runs the writing model, because an administrator chose it or because the routing
+        service was not answering, and the pictures on the covers are drawn by a different service
+        again. None of those is covered by the setting above. A company we send to directly may keep
+        what it receives for a limited time, to check for misuse. The check that stops a prompt
+        carrying your children&apos;s names or contact details applies whichever way it goes.
       </p>
 
       <h2>Stories shared between families</h2>

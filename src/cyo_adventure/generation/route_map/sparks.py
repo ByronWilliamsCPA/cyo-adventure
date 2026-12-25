@@ -40,7 +40,7 @@ SPARK_AXES: Final[Mapping[str, tuple[Spark, ...]]] = {
         Spark("shape_contest", "a contest whose rules are worth arguing with"),
         Spark("shape_build", "making something that has to work by the end"),
         Spark("shape_mixup", "a mix-up that everybody else believes"),
-        Spark("shape_guard", "looking after something that will not stay put"),
+        Spark("shape_guard", "looking after something that never stays put"),
         Spark("shape_bargain", "a string of trades, each one harder to refuse"),
         Spark("shape_puzzle", "finding out who did a thing, and why they hid it"),
         Spark("shape_visit", "being the newcomer in a place with odd manners"),
@@ -87,9 +87,7 @@ SPARK_AXES: Final[Mapping[str, tuple[Spark, ...]]] = {
         Spark("comp_crowd", "a small crowd with loud opinions"),
         Spark("comp_animal", "an animal with a plan of its own"),
         Spark("comp_younger", "somebody younger who notices everything"),
-        Spark(
-            "comp_retired", "somebody who used to be good at this and will not say so"
-        ),
+        Spark("comp_retired", "somebody who used to be good at this and won't say so"),
         Spark("comp_official", "somebody whose job is to stop this, and who is kind"),
         Spark("comp_twofaced", "somebody helpful who wants the opposite outcome"),
         Spark("comp_stranger", "a stranger who does not know how anything works here"),

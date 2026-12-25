@@ -8,14 +8,15 @@ How the plan works:
 - `facts` holds what later pages rely on. `always` facts are true on every route. `happened` facts are true
   only for a reader who was there.
 - A page's `shows` lists the facts it makes plain. Its `needs` lists the facts it expects the reader to have.
-  Two readers can reach one page by different routes, so a page may only need a `happened` fact if EVERY
+  Two readers can reach one page by different routes, so a page can only need a `happened` fact if EVERY
   route into it passes a page that shows it.
 - A page's `people` lists the cast ids of everybody who appears there or is named there.
 
 When a page needs something not every route has shown, pick whichever is better for the story: rewrite the
-page's purpose so it no longer relies on it, or have the pages on the other routes show it too.
+page's purpose so it no longer relies on it, or have the pages on the other routes show it too. If the page
+never relied on it, take it out of `needs`.
 
-Write every number as a word. Never use the em-dash character.
+Write every number as a word. Never use the character U+2014.
 
 Respond with valid JSON only, with no text around it and no markdown fence. Return only what you changed or
 added, each page, fact or person complete:

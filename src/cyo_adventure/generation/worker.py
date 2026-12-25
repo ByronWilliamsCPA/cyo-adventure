@@ -2472,8 +2472,9 @@ async def run_generation_job(
                 stages = stage_providers(
                     _default_settings, authoring, ledger, injected=provider
                 )
-                # The writing stage wrote every word a child will read, so it is
-                # the one the book is labeled with and moderation repairs with.
+                # The writing stage wrote the pages, so it is the one the book is
+                # labeled with and moderation repairs with. The planner wrote the
+                # titles: `_resolve_route_map` keeps the reviewer apart from both.
                 effective_provider = stages.prose
             elif effective_provider is None:
                 # #CRITICAL: security: every job this worker runs was created

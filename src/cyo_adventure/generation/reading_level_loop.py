@@ -69,6 +69,7 @@ if TYPE_CHECKING:
 __all__ = [
     "ReadingLevelContext",
     "ReadingLevelResult",
+    "measure_document",
     "run_reading_level_loop",
 ]
 
@@ -110,12 +111,17 @@ class ReadingLevelContext:
         stage_log (list[str]): The orchestrator's stage log; entries are appended in place.
         scale (Scale): Story-size profile forwarded to the post-splice gate re-run, so
             L1-7 is re-checked against the same budget as before.
+        only_simplify (bool): Leave pages that read too easily alone, in every band. A
+            page is made harder by joining sentences and lengthening words, which pads
+            finished prose: "The crate sneezes." comes back as "Suddenly, the crate
+            sneezes." (`AL-769`). The book's measurement still reports those pages.
     """
 
     provider: PiiGuardedProvider
     max_passes: int
     stage_log: list[str]
     scale: Scale = "standard"
+    only_simplify: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -606,6 +612,25 @@ def _splice(doc: dict[str, object], revisions: dict[str, str]) -> dict[str, obje
     return {**doc, "nodes": rebuilt}
 
 
+def measure_document(doc: dict[str, object]) -> BookReadingLevel | None:
+    """Measure a whole story against its own band, as the loop does.
+
+    Args:
+        doc (dict[str, object]): The story document.
+
+    Returns:
+        BookReadingLevel | None: The measurement, or None when the document names
+            no band or holds too little prose to score.
+    """
+    band = _band(doc)
+    if band is None:
+        return None
+    target, tolerance = band
+    return measure_book(
+        (body for _id, body in _bodies(doc)), target=target, tolerance=tolerance
+    )
+
+
 async def run_reading_level_loop(
     doc: dict[str, object],
     gate_result: GateResult,
@@ -646,7 +671,7 @@ async def run_reading_level_loop(
         target=target,
         tolerance=tolerance,
         per_node_max=_per_node_cap(doc),
-        upper_bound_only=_is_upper_bound_only(doc),
+        upper_bound_only=ctx.only_simplify or _is_upper_bound_only(doc),
     )
     before = measure_book(
         (body for _id, body in pairs), target=target, tolerance=tolerance

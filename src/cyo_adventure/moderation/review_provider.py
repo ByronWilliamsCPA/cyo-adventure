@@ -276,6 +276,61 @@ def review_provenance(settings: Settings) -> ReviewProvenance:
     }
 
 
+def writer_backend(label: str | None, model: str | None) -> str | None:
+    """Return the bare backend a provider label stands for.
+
+    A provider's own name, which is also what a stored version records, is
+    ``"<backend>"`` or ``"<backend>:<model>"``, and
+    ``"fallback[<leg>,<leg>]"`` for a cascade.
+
+    Args:
+        label: The label, or ``None``.
+        model: The model that answered. It picks out a cascade's leg.
+
+    Returns:
+        str | None: The backend, or ``None`` when the label does not say which
+        one wrote the story.
+    """
+    if not label:
+        return None
+    if not label.startswith("fallback["):
+        return label.partition(":")[0]
+    legs = label.removeprefix("fallback[").removesuffix("]").split(",")
+    for leg in legs:
+        backend, _, leg_model = leg.strip().partition(":")
+        if model is not None and leg_model == model:
+            return backend
+    return None
+
+
+def is_independent(
+    settings: Settings, *, generator_provider: str | None, generator_model: str | None
+) -> bool:
+    """Say whether the configured reviewer is someone other than the writer.
+
+    Args:
+        settings: The resolved review settings.
+        generator_provider: The writer's backend, or the label a provider gives
+            itself; ``None`` when unknown.
+        generator_model: The writer's model; ``None`` when unknown.
+
+    Returns:
+        bool: False when the same model on the same backend wrote the story.
+    """
+    # #CRITICAL: security: both sides are compared as bare backends. A label such as
+    # "openrouter:deepseek/deepseek-v4-pro" equals no backend name, so comparing it
+    # as it stands would call every reviewer independent, whoever wrote the story.
+    # A backend nobody can name is taken to be the reviewer's own.
+    # #VERIFY: tests/unit/test_moderation_review_provider.py::
+    # test_a_label_is_compared_by_its_backend and
+    # ::test_an_unknown_backend_is_judged_on_the_model.
+    if settings.review_provider == "mock":
+        return True
+    backend = writer_backend(generator_provider, generator_model)
+    same_backend = backend is None or backend == settings.review_provider
+    return not same_backend or _review_model_for(settings) != generator_model
+
+
 def build_review_provider(
     settings: Settings,
     *,
@@ -293,8 +348,8 @@ def build_review_provider(
 
     Args:
         settings: Application settings (``review_provider`` and model fields).
-        generator_provider: The provider that generated the story; ``None``
-            when unknown.
+        generator_provider: The backend that generated the story, or the label
+            recorded for it; ``None`` when unknown.
         generator_model: The model that generated the story; ``None`` when
             unknown.
 
@@ -338,7 +393,9 @@ def build_review_provider(
         settings, review_model, temperature=REVIEW_TEMPERATURE
     )
 
-    independent = backend != generator_provider or review_model != generator_model
+    independent = is_independent(
+        settings, generator_provider=generator_provider, generator_model=generator_model
+    )
     return provider, independent
 
 

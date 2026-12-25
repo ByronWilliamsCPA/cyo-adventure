@@ -1,4 +1,4 @@
-"""Plan, write, and proofread one route-map book (ADR-030).
+"""Plan, write, and proofread one route-map book (ADR-033).
 
 The stages, in order:
 
@@ -19,8 +19,9 @@ from __future__ import annotations
 import asyncio
 import math
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Final, Literal, cast
 
 from cyo_adventure.core.exceptions import ProviderError, ValidationError
 from cyo_adventure.diversity.similarity_vocab import THEME_TAGS
@@ -29,6 +30,7 @@ from cyo_adventure.generation.orchestrator import GenerationOutcome
 from cyo_adventure.generation.pii import assert_prompt_pii_safe
 from cyo_adventure.generation.reading_level_loop import (
     ReadingLevelContext,
+    measure_document,
     run_reading_level_loop,
 )
 from cyo_adventure.generation.route_map.assemble import (
@@ -45,7 +47,7 @@ from cyo_adventure.generation.route_map.checks import (
 )
 from cyo_adventure.generation.route_map.facts import reader_knowledge, settle_plan
 from cyo_adventure.generation.route_map.mapping import build_route_map
-from cyo_adventure.generation.route_map.plan import parse_plan, patch_plan
+from cyo_adventure.generation.route_map.plan import clean_text, parse_plan, patch_plan
 from cyo_adventure.generation.route_map.prompts import (
     BookDraft,
     PlanRequest,
@@ -55,9 +57,12 @@ from cyo_adventure.generation.route_map.prompts import (
     build_plan_repair_prompt,
     build_write_prompt,
 )
-from cyo_adventure.generation.route_map.report import ROUTE_MAP_REPORT_KEY
+from cyo_adventure.generation.route_map.report import (
+    PAGE_NOTE_RULE,
+    ROUTE_MAP_REPORT_KEY,
+)
 from cyo_adventure.generation.route_map.shelf import StoryCard, card_of, shelf_text
-from cyo_adventure.generation.route_map.slips import Slip, parse_slips
+from cyo_adventure.generation.route_map.slips import Slip, SlipReading, parse_slips
 from cyo_adventure.generation.route_map.sparks import draw_sparks
 from cyo_adventure.generation.route_map.spec import BookSpec, book_spec
 from cyo_adventure.generation.skeleton import resolve_output_cap, story_fill_rate
@@ -66,13 +71,14 @@ from cyo_adventure.utils.logging import get_logger
 from cyo_adventure.validator.gate import GateResult, run_gate
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Generator, Mapping, Sequence
 
     from cyo_adventure.generation.concept import ConceptBrief
     from cyo_adventure.generation.pii import PiiContext
     from cyo_adventure.generation.prompts import StagePrompt
     from cyo_adventure.generation.reading_level_loop import ReadingLevelResult
-    from cyo_adventure.generation.route_map.mapping import RouteMap
+    from cyo_adventure.generation.route_map.checks import PageProblem
+    from cyo_adventure.generation.route_map.mapping import RouteMap, RoutePage
     from cyo_adventure.generation.route_map.plan import StoryPlan
     from cyo_adventure.generation.route_map.providers import RouteMapProviders
 
@@ -83,6 +89,18 @@ __all__ = [
 ]
 
 _logger = get_logger(__name__)
+
+# Faults of one page that a person has to see before a child does. A page that
+# runs long is only listed.
+_NEEDS_PERSON: Final = frozenset({"too_short", "labels", "page_id"})
+# How much further off its length a page may drift while something else on it is
+# put right, as a share of that length.
+_LENGTH_SLACK: Final = 0.1
+# Sent in place of a fault the egress guard would refuse.
+_UNSAYABLE_FAULT: Final = (
+    "A route check found something here that does not fit. Compare the page with "
+    "what its readers know, and put right whatever they could not have known."
+)
 
 Book = dict[str, WrittenPage]
 CheckState = Literal["clean", "mended", "slips_left", "not_confirmed", "not_run"]
@@ -100,12 +118,18 @@ class RouteMapLimits:
         plan_repairs (int): Repairs of one plan.
         write_rounds (int): Times a page that did not come back is asked for.
         check_rounds (int): Route checks. Every one but the last is followed by a
-            mend, so 2 means check, mend, check.
+            mend, so 3 allows two mends. A clean check ends it early.
         batch_words (int): Words of prose to ask for in one call.
         mend_batch_pages (int): Pages to mend in one call.
         parallel_calls (int): Calls in flight at once.
         polish_deadline_seconds (float): Time after which no further polishing
-            stage starts.
+            call starts.
+        polish_cutoff_seconds (float): Time at which a polishing call still in
+            flight is given up. A backend may take minutes to fail, and the
+            finished book has to be saved before the job's own timeout.
+        rescue_cutoff_seconds (float): The same, for the one mend a book the gate
+            blocks gets. Such a book is not saved at all, so this may cut into
+            the time kept for moderation.
     """
 
     min_fill_rate: float = 0.6
@@ -113,11 +137,13 @@ class RouteMapLimits:
     plan_attempts: int = 2
     plan_repairs: int = 2
     write_rounds: int = 3
-    check_rounds: int = 2
+    check_rounds: int = 3
     batch_words: int = 9_000
     mend_batch_pages: int = 10
     parallel_calls: int = 4
     polish_deadline_seconds: float = 1_080.0
+    polish_cutoff_seconds: float = 1_350.0
+    rescue_cutoff_seconds: float = 1_620.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,19 +180,33 @@ class _Proof:
     Attributes:
         book (Book): The book after mending.
         state (CheckState): How the check ended.
-        found (int): Slips the first reading reported.
+        found (tuple[Slip, ...]): Slips the first reading reported, all of them
+            in the book as it was before any mending.
         left (tuple[Slip, ...]): Slips believed to remain.
+        unread (int): Slips an editor reported that could not be read.
     """
 
     book: Book
     state: CheckState
-    found: int
-    left: tuple[Slip, ...]
+    found: tuple[Slip, ...] = ()
+    left: tuple[Slip, ...] = ()
+    unread: int = 0
+
+    @property
+    def verdict(self) -> CheckState:
+        """How the check ended, once what could not be read is counted in."""
+        # #CRITICAL: data integrity: a fault nobody could read may be anywhere in
+        # the book, and no later reading of single pages can settle it.
+        # #VERIFY: tests/unit/test_route_map_pipeline.py::
+        # test_a_fault_nobody_can_read_sends_the_book_to_a_person.
+        if self.unread and self.state != "not_run":
+            return "not_confirmed"
+        return self.state
 
     @property
     def needs_person(self) -> bool:
         """Whether a person should look before the book counts as passed."""
-        return self.state in {"not_confirmed", "not_run"} or any(
+        return self.verdict in {"not_confirmed", "not_run"} or any(
             slip.confuses_reader for slip in self.left
         )
 
@@ -190,6 +230,20 @@ class _Run:
         self.repairs = 0
         self._started = time.monotonic()
         self._slots = asyncio.Semaphore(job.limits.parallel_calls)
+        self._cutoff = job.limits.polish_cutoff_seconds
+
+    @contextmanager
+    def rescuing(self) -> Generator[None]:
+        """Let calls run on into the time kept for moderation.
+
+        Yields:
+            None: For as long as a book that would otherwise be lost is mended.
+        """
+        self._cutoff = self.limits.rescue_cutoff_seconds
+        try:
+            yield
+        finally:
+            self._cutoff = self.limits.polish_cutoff_seconds
 
     def out_of_time(self) -> bool:
         """Say whether polishing has to stop.
@@ -198,7 +252,50 @@ class _Run:
             bool: True past the polish deadline. What is left of the job's own
             timeout belongs to the moderation stage that follows.
         """
-        return time.monotonic() - self._started > self.limits.polish_deadline_seconds
+        return self._elapsed() > self.limits.polish_deadline_seconds
+
+    def _elapsed(self) -> float:
+        """Return the seconds since the job began."""
+        return time.monotonic() - self._started
+
+    def level_seconds(self) -> float:
+        """Return how long the reading-level loop may take.
+
+        Returns:
+            float: Half of what is left for polishing. The loop makes its calls
+            one after another, and the route check behind it matters more.
+        """
+        return max(0.0, self.limits.polish_deadline_seconds - self._elapsed()) / 2
+
+    async def polish(
+        self, stage: str, provider: PiiGuardedProvider, prompt: StagePrompt
+    ) -> str | None:
+        """Make one call on a book that is already written.
+
+        Args:
+            stage: What to call it in the log.
+            provider: The stage's guarded provider.
+            prompt: The prompt.
+
+        Returns:
+            str | None: The completion text, or None when there was no answer.
+        """
+        # #CRITICAL: timing: the book is finished by now and is only saved after
+        # this pipeline returns, so nothing here may cost it: not a backend that
+        # fails or never answers, and not a guard that refuses what a model wrote.
+        # #VERIFY: tests/unit/test_route_map_pipeline.py::
+        # test_a_check_that_never_answers_costs_the_check_and_not_the_book and
+        # test_a_slip_the_guard_refuses_does_not_cost_the_book.
+        try:
+            async with asyncio.timeout(max(0.0, self._cutoff - self._elapsed())):
+                return await self.ask(provider, prompt)
+        except ProviderError:
+            self.stage_log.append(f"{stage}:unavailable")
+        except TimeoutError:
+            self.stage_log.append(f"{stage}:cut_off")
+        except ValidationError:
+            self.stage_log.append(f"{stage}:refused_by_guard")
+        return None
 
     async def ask(self, provider: PiiGuardedProvider, prompt: StagePrompt) -> str:
         """Make one call.
@@ -285,11 +382,11 @@ async def write_route_map_story(job: RouteMapJob) -> GenerationOutcome:
     book = await _mend_lengths(run, draft, book)
     book, gate = await _gate_and_mend(run, draft, book)
     levels: ReadingLevelResult | None = None
-    proof = _Proof(book=book, state="not_run", found=0, left=())
+    proof = _Proof(book=book, state="not_run")
     if not gate.blocked:
         levels = await _level(run, _document(run, draft, book), gate)
         if levels is not None:
-            book = _book_of(levels.doc)
+            book, levels = _take_simpler_pages(run, draft, book, levels)
         proof = await _proofread(run, draft, book)
         proof, gate = _keep_only_clean_mends(run, draft, book, proof)
     card = card_of(plan, (*(spark.key for spark in sparks.values()), axis.key))
@@ -392,15 +489,38 @@ async def _repair_plan(run: _Run, plan: StoryPlan) -> StoryPlan | None:
             return plan
         run.repairs += 1
         run.stage_log.append(f"plan_repair:{len(problems)}")
-        raw = await run.ask(
-            run.plan, build_plan_repair_prompt(run.route_map, plan, problems)
-        )
+        try:
+            raw = await run.ask(
+                run.plan, build_plan_repair_prompt(run.route_map, plan, problems)
+            )
+        except ProviderError:
+            run.stage_log.append("plan_repair:unavailable")
+            break
         patched = patch_plan(plan, raw)
-        if patched is not None and run.is_safe(patched.model_dump_json()):
+        # A repair that loses a page's options would sink a plan that was good
+        # enough to write from, so it has to leave the plan no worse.
+        if (
+            patched is not None
+            and _fatal_count(run, patched) <= sum(p.fatal for p in problems)
+            and run.is_safe(patched.model_dump_json())
+        ):
             plan = patched
-    if any(p.fatal for p in plan_problems(run.route_map, plan)):
+    if _fatal_count(run, plan):
         return None
     return plan
+
+
+def _fatal_count(run: _Run, plan: StoryPlan) -> int:
+    """Count the faults that stop a plan from being written.
+
+    Args:
+        run: The job in progress.
+        plan: The plan.
+
+    Returns:
+        int: How many there are.
+    """
+    return sum(problem.fatal for problem in plan_problems(run.route_map, plan))
 
 
 def _batches(
@@ -429,26 +549,27 @@ def _batches(
     return out
 
 
-def _fit_labels(draft: BookDraft, page_id: str, written: WrittenPage) -> WrittenPage:
+def _fit_labels(
+    page: RoutePage, written: WrittenPage, labels: tuple[str, ...]
+) -> WrittenPage:
     """Make sure a page has exactly the options the map gives it.
 
     Args:
-        draft: The book so far.
-        page_id: The page.
+        page: The map position.
         written: What the writer returned.
+        labels: Labels known to fit: the plan's for a first draft, and the ones
+            already in the book for a mend.
 
     Returns:
-        WrittenPage: The page, with the plan's labels put back when the writer's
-        do not fit. The plan's own labels always do.
+        WrittenPage: The page, with those labels put back when the writer's own
+        do not fit.
     """
-    planned = draft.plan.pages[page_id].options
-    page = draft.route_map.page(page_id)
     if page.ending is not None:
         return replace(written, options=())
     distinct = {label.casefold() for label in written.options}
     if len(written.options) == len(page.options) == len(distinct):
         return written
-    return replace(written, options=planned)
+    return replace(written, options=labels)
 
 
 def _usable(run: _Run, written: WrittenPage) -> bool:
@@ -465,6 +586,55 @@ def _usable(run: _Run, written: WrittenPage) -> bool:
     return not has_placeholder(text) and run.is_safe(text)
 
 
+async def _write_round(
+    run: _Run, draft: BookDraft, batches: Sequence[Sequence[str]]
+) -> tuple[Book, ProviderError | None]:
+    """Ask for several batches of pages at once.
+
+    Args:
+        run: The job in progress.
+        draft: The plan and what readers know.
+        batches: The pages, one list per call.
+
+    Returns:
+        tuple[Book, ProviderError | None]: The usable pages, and the last failure
+        when some batch did not come back.
+
+    Raises:
+        ProviderError: If no batch came back: a backend that is down is not worth
+            asking again.
+    """
+    # #CRITICAL: concurrency: the batches run together and share nothing but the
+    # ledger, which only ever appends. Results are merged after all of them are
+    # back, so no batch can see or overwrite another's pages, and one that fails
+    # leaves the others' paid-for pages standing.
+    # #VERIFY: tests/unit/test_route_map_pipeline.py::
+    # test_a_long_book_is_written_in_batches and
+    # ::test_a_batch_that_fails_is_asked_for_again_and_costs_no_other.
+    answers = await asyncio.gather(
+        *(run.ask(run.prose, build_write_prompt(draft, batch)) for batch in batches),
+        return_exceptions=True,
+    )
+    pages: Book = {}
+    failures: list[ProviderError] = []
+    for batch, answer in zip(batches, answers, strict=True):
+        if isinstance(answer, ProviderError):
+            failures.append(answer)
+            continue
+        if isinstance(answer, BaseException):
+            raise answer
+        for page_id, written in read_pages(answer, batch).items():
+            planned = draft.plan.pages[page_id].options
+            fitted = _fit_labels(run.route_map.page(page_id), written, planned)
+            if _usable(run, fitted):
+                pages[page_id] = fitted
+    if failures:
+        run.stage_log.append(f"write:{len(failures)}_batches_unavailable")
+    if len(failures) == len(batches):
+        raise failures[-1]
+    return pages, failures[-1] if failures else None
+
+
 async def _write_book(run: _Run, draft: BookDraft) -> Book | None:
     """Have every page written.
 
@@ -474,33 +644,59 @@ async def _write_book(run: _Run, draft: BookDraft) -> Book | None:
 
     Returns:
         Book | None: The whole book, or None when a page never came back.
+
+    Raises:
+        ProviderError: If a page is still missing because the backend failed.
     """
     book: Book = {}
     size = run.limits.batch_words
+    failure: ProviderError | None = None
     for _ in range(run.limits.write_rounds):
         todo = [p for p in run.route_map.page_ids if p not in book]
         if not todo:
-            break
+            return book
         batches = _batches(run.route_map, todo, size)
         run.stage_log.append(f"write:{len(todo)}_pages_in_{len(batches)}")
-        # #CRITICAL: concurrency: the batches run together and share nothing but
-        # the ledger, which only ever appends. Results are merged after all of
-        # them are back, so no batch can see or overwrite another's pages.
-        # #VERIFY: tests/unit/test_route_map_pipeline.py::
-        # test_a_long_book_is_written_in_batches.
-        answers = await asyncio.gather(
-            *(run.ask(run.prose, build_write_prompt(draft, batch)) for batch in batches)
-        )
-        for batch, raw in zip(batches, answers, strict=True):
-            for page_id, written in read_pages(raw, batch).items():
-                fitted = _fit_labels(draft, page_id, written)
-                if _usable(run, fitted):
-                    book[page_id] = fitted
+        pages, failure = await _write_round(run, draft, batches)
+        book |= pages
         # A page that did not come back was usually lost to a cut-off answer.
         size = max(1, size // 2)
-    if any(page_id not in book for page_id in run.route_map.page_ids):
-        return None
-    return book
+    if all(page_id in book for page_id in run.route_map.page_ids):
+        return book
+    if failure is not None:
+        raise failure
+    return None
+
+
+def _is_no_worse(
+    run: _Run, page_id: str, before: WrittenPage, after: WrittenPage
+) -> bool:
+    """Say whether a rewritten page may replace the one in the book.
+
+    Args:
+        run: The job in progress.
+        page_id: The page.
+        before: The page in the book.
+        after: The rewrite.
+
+    Returns:
+        bool: False when the rewrite has a sort of fault the page did not have, or
+        is still too short or too long and further off than it was. Counting
+        faults is not enough: a stub has only one.
+    """
+    page = run.route_map.page(page_id)
+    old, new = (
+        {p.kind for p in page_problems(page, text, longest=run.spec.longest_page)}
+        for text in (before, after)
+    )
+    if not new <= old:
+        return False
+    if new.isdisjoint({"too_short", "too_long"}):
+        return True
+    was_off, is_off = (
+        abs(len(text.body.split()) - page.words) for text in (before, after)
+    )
+    return is_off <= was_off + page.words * _LENGTH_SLACK
 
 
 async def _mend(
@@ -515,36 +711,27 @@ async def _mend(
         faults: Page id to what is wrong with it.
 
     Returns:
-        Book: The changed pages only. A backend that cannot be reached changes
-        nothing.
+        Book: The changed pages only. Without an answer nothing changes.
     """
     ids = [page_id for page_id in run.route_map.page_ids if page_id in faults]
     step = run.limits.mend_batch_pages
     batches = [ids[i : i + step] for i in range(0, len(ids), step)]
 
     async def one(batch: list[str]) -> dict[str, WrittenPage]:
-        try:
-            raw = await run.ask(
-                run.prose,
-                build_mend_prompt(draft, book, {p: faults[p] for p in batch}),
-            )
-        except ProviderError:
-            run.stage_log.append("mend_unavailable")
-            return {}
-        return read_pages(raw, batch)
+        prompt = build_mend_prompt(draft, book, {p: faults[p] for p in batch})
+        raw = await run.polish("mend", run.prose, prompt)
+        return {} if raw is None else read_pages(raw, batch)
 
     run.repairs += 1
     answers = await asyncio.gather(*(one(batch) for batch in batches))
     changed: Book = {}
     for answer in answers:
         for page_id, written in answer.items():
-            fitted = _fit_labels(draft, page_id, written)
-            page = run.route_map.page(page_id)
-            before = page_problems(page, book[page_id], longest=run.spec.longest_page)
-            after = page_problems(page, fitted, longest=run.spec.longest_page)
+            before = book[page_id]
+            fitted = _fit_labels(run.route_map.page(page_id), written, before.options)
             if (
-                fitted != book[page_id]
-                and len(after) <= len(before)
+                fitted != before
+                and _is_no_worse(run, page_id, before, fitted)
                 and _usable(run, fitted)
             ):
                 changed[page_id] = fitted
@@ -633,7 +820,13 @@ async def _gate_and_mend(
             faults.setdefault(finding.node_id, []).append(finding.message)
     if not faults:
         return book, gate
-    mended = {**book, **await _mend(run, draft, book, faults)}
+    # #CRITICAL: timing: a blocked book is never saved, so this mend may start past
+    # the polish deadline and run past its cutoff. It still ends before the job's
+    # own timeout, which would leave no report at all.
+    # #VERIFY: tests/unit/test_route_map_pipeline.py::
+    # test_a_blocked_book_is_mended_even_when_time_is_up.
+    with run.rescuing():
+        mended = {**book, **await _mend(run, draft, book, faults)}
     return mended, run_gate(
         _document(run, draft, mended), "standard", context="fill_result"
     )
@@ -642,7 +835,11 @@ async def _gate_and_mend(
 async def _level(
     run: _Run, document: dict[str, object], gate: GateResult
 ) -> ReadingLevelResult | None:
-    """Bring pages that read too hard or too easy toward the band's grade.
+    """Bring pages that read too hard down toward the band's grade.
+
+    Pages that read too easily are left alone. Making a finished page harder
+    means padding it, and blind readers preferred the page without the padding
+    every time (`AL-769`).
 
     Args:
         run: The job in progress.
@@ -656,23 +853,81 @@ async def _level(
     if run.out_of_time() or run.limits.reading_level_passes <= 0:
         return None
     try:
-        return await run_reading_level_loop(
-            document,
-            gate,
-            ReadingLevelContext(
-                provider=run.prose,
-                max_passes=run.limits.reading_level_passes,
-                stage_log=run.stage_log,
-            ),
-        )
+        async with asyncio.timeout(run.level_seconds()):
+            return await run_reading_level_loop(
+                document,
+                gate,
+                ReadingLevelContext(
+                    provider=run.prose,
+                    max_passes=run.limits.reading_level_passes,
+                    stage_log=run.stage_log,
+                    only_simplify=True,
+                ),
+            )
     except ProviderError:
         run.stage_log.append("reading_level:unavailable")
-        return None
+    except TimeoutError:
+        run.stage_log.append("reading_level:cut_off")
+    except ValidationError:
+        run.stage_log.append("reading_level:refused_by_guard")
+    return None
+
+
+def _take_simpler_pages(
+    run: _Run, draft: BookDraft, book: Book, levels: ReadingLevelResult
+) -> tuple[Book, ReadingLevelResult]:
+    """Take over the pages the reading-level loop rewrote, if they may stand.
+
+    The loop checks grade and length. It knows nothing of the marks and names
+    that every other page a model wrote is checked for here.
+
+    Args:
+        run: The job in progress.
+        draft: The plan.
+        book: The book before the loop.
+        levels: The loop's result.
+
+    Returns:
+        tuple[Book, ReadingLevelResult]: The book, with each simpler page that
+        passes the usual checks, and the loop's result as it applies to that book.
+    """
+    taken = dict(book)
+    refused = 0
+    for page_id, simpler in _book_of(levels.doc).items():
+        before = book[page_id]
+        page = replace(before, body=str(clean_text(simpler.body)))
+        if page == before:
+            continue
+        if _is_no_worse(run, page_id, before, page) and _usable(run, page):
+            taken[page_id] = page
+        else:
+            refused += 1
+    changed = sum(taken[page_id] != book[page_id] for page_id in book)
+    document = _document(run, draft, taken)
+    gate = run_gate(document, "standard", context="fill_result")
+    undone = bool(changed) and gate.blocked
+    if undone:
+        taken, refused, changed = book, refused + changed, 0
+        document = _document(run, draft, book)
+        gate = run_gate(document, "standard", context="fill_result")
+    # #CRITICAL: data integrity: the loop measured its own document. The report is
+    # stored beside the book, so it has to describe the pages that were kept.
+    # #VERIFY: tests/unit/test_route_map_pipeline.py::
+    # test_the_reading_level_report_describes_the_book_that_was_kept.
+    return taken, replace(
+        levels,
+        doc=document,
+        gate=gate,
+        after=measure_document(document),
+        nodes_revised=changed,
+        nodes_dropped=levels.nodes_dropped + refused,
+        discarded_for_gate=levels.discarded_for_gate or undone,
+    )
 
 
 async def _read_routes(
     run: _Run, draft: BookDraft, book: Book, only: Sequence[str]
-) -> list[Slip] | None:
+) -> SlipReading | None:
     """Have the book read along its routes once.
 
     Args:
@@ -682,21 +937,23 @@ async def _read_routes(
         only: Pages to report on; empty for all.
 
     Returns:
-        list[Slip] | None: The slips, or None when no usable reading came back.
+        SlipReading | None: The slips, or None when no usable reading came back.
     """
     if run.out_of_time():
         run.stage_log.append("route_check:out_of_time")
         return None
-    try:
-        raw = await run.ask(run.check, build_check_prompt(draft, book, only))
-    except ProviderError:
-        run.stage_log.append("route_check:unavailable")
+    prompt = build_check_prompt(draft, book, only)
+    raw = await run.polish("route_check", run.check, prompt)
+    if raw is None:
         return None
-    slips = parse_slips(raw, run.route_map, only)
-    run.stage_log.append(
-        "route_check:unreadable" if slips is None else f"route_check:{len(slips)}"
-    )
-    return slips
+    reading = parse_slips(raw, run.route_map, only)
+    if reading is None:
+        run.stage_log.append("route_check:unreadable")
+        return None
+    run.stage_log.append(f"route_check:{len(reading.slips)}")
+    if reading.unread:
+        run.stage_log.append(f"route_check:{reading.unread}_unreadable")
+    return reading
 
 
 async def _proofread(run: _Run, draft: BookDraft, book: Book) -> _Proof:
@@ -710,33 +967,60 @@ async def _proofread(run: _Run, draft: BookDraft, book: Book) -> _Proof:
     Returns:
         _Proof: The mended book and what is known about it.
     """
-    slips = await _read_routes(run, draft, book, ())
-    if slips is None:
-        return _Proof(book=book, state="not_run", found=0, left=())
-    found = len(slips)
+    first = await _read_routes(run, draft, book, ())
+    if first is None:
+        return _Proof(book=book, state="not_run")
+    found, unread = first.slips, first.unread
+    slips = list(found)
     if not slips:
-        return _Proof(book=book, state="clean", found=0, left=())
+        return _Proof(book=book, state="clean")
     for _ in range(run.limits.check_rounds - 1):
+        if run.out_of_time():
+            run.stage_log.append("mend:out_of_time")
+            break
         faults: dict[str, list[str]] = {}
         for slip in slips:
-            faults.setdefault(slip.page, []).append(slip.as_fault())
+            fault = slip.as_fault()
+            faults.setdefault(slip.mend_page, []).append(
+                fault if run.is_safe(fault) else _UNSAYABLE_FAULT
+            )
         changed = await _mend(run, draft, book, faults)
         if not changed:
             break
         book = {**book, **changed}
-        untouched = [slip for slip in slips if slip.page not in changed]
-        # A mended page can break the one after it, so that one is read again too.
-        follow = {
-            option.to for p in changed for option in run.route_map.page(p).options
-        }
-        scope = [p for p in run.route_map.page_ids if p in changed or p in follow]
+        untouched = [slip for slip in slips if slip.mend_page not in changed]
+        # Read again: every mended page, the ones after it, which a mend can break,
+        # and every page whose trouble was meant to be mended somewhere else.
+        reread = set(changed)
+        reread |= {o.to for p in changed for o in run.route_map.page(p).options}
+        reread |= {slip.page for slip in slips if slip.mend_page in changed}
+        scope = [p for p in run.route_map.page_ids if p in reread]
         again = await _read_routes(run, draft, book, scope)
         if again is None:
-            return _Proof(book, "not_confirmed", found, tuple(untouched))
-        slips = [*untouched, *(s for s in again if s not in untouched)]
+            return _Proof(book, "not_confirmed", found, tuple(untouched), unread)
+        unread += again.unread
+        # #CRITICAL: data integrity: a slip still waiting for its mend comes back
+        # from the second reading and is listed once. Anything else that reading
+        # says about the page is another fault, however alike the two may look.
+        # #VERIFY: tests/unit/test_route_map_pipeline.py::
+        # test_a_worse_fault_is_not_hidden_by_a_lesser_one_on_its_page.
+        known = {_same_slip(slip) for slip in untouched}
+        slips = [*untouched, *(s for s in again.slips if _same_slip(s) not in known)]
         if not slips:
-            return _Proof(book=book, state="mended", found=found, left=())
-    return _Proof(book=book, state="slips_left", found=found, left=tuple(slips))
+            return _Proof(book, "mended", found, unread=unread)
+    return _Proof(book, "slips_left", found, tuple(slips), unread)
+
+
+def _same_slip(slip: Slip) -> tuple[str, str, str, bool]:
+    """Return what makes a slip the same one when an editor words it anew.
+
+    Args:
+        slip: The slip.
+
+    Returns:
+        tuple[str, str, str, bool]: Its page, kind, page to mend, and weight.
+    """
+    return slip.page, slip.kind, slip.mend_page, slip.confuses_reader
 
 
 def _keep_only_clean_mends(
@@ -760,7 +1044,8 @@ def _keep_only_clean_mends(
     if not gate.blocked or proof.book == before:
         return proof, gate
     run.stage_log.append("route_check:mends_undone")
-    undone = replace(proof, book=before, state="not_confirmed")
+    # What the first reading found is all back, so it is all reported.
+    undone = replace(proof, book=before, state="slips_left", left=proof.found)
     return undone, run_gate(
         _document(run, draft, before), "standard", context="fill_result"
     )
@@ -799,6 +1084,26 @@ def _failed(run: _Run, reason: str) -> GenerationOutcome:
     )
 
 
+def _page_finding(run: _Run, problem: PageProblem) -> dict[str, object]:
+    """Phrase a page that could not be put right as a finding for the reviewer.
+
+    Args:
+        run: The job in progress.
+        problem: What is wrong with the page.
+
+    Returns:
+        dict[str, object]: The finding.
+    """
+    return {
+        "rule_id": PAGE_NOTE_RULE,
+        "severity": "warning",
+        "story_id": run.job.slug,
+        "message": f"{problem.page} {problem.message}",
+        "node_id": problem.page,
+        "choice_id": None,
+    }
+
+
 def _finish(
     run: _Run,
     document: dict[str, object],
@@ -821,6 +1126,14 @@ def _finish(
         commissioned_document(run.route_map, run.job.skeleton), document
     )
     thin = fill_rate is not None and fill_rate < run.limits.min_fill_rate
+    odd_pages = [
+        problem
+        for page in run.route_map.pages
+        for problem in page_problems(
+            page, proof.book[page.page_id], longest=run.spec.longest_page
+        )
+    ]
+    broken = any(problem.kind in _NEEDS_PERSON for problem in odd_pages)
     clean = not gate.blocked and not gate.safety_flagged
     # #CRITICAL: data integrity: `clean_downgrade` is what lets a book reach a
     # person at all, and it must mean the gate had no objection. A thin book or
@@ -829,16 +1142,20 @@ def _finish(
     # #VERIFY: tests/unit/test_route_map_pipeline.py::
     # test_a_book_with_slips_left_goes_to_a_person and
     # ::test_a_blocked_book_is_never_marked_clean.
-    downgrade = clean and (thin or proof.needs_person)
+    downgrade = clean and (thin or broken or proof.needs_person)
     report: dict[str, object] = {
         **gate.report.to_dict(),
+        "findings": [
+            *(_page_finding(run, problem) for problem in odd_pages),
+            *cast("list[object]", gate.report.to_dict()["findings"]),
+        ],
         "gate_context": gate.context,
         ROUTE_MAP_REPORT_KEY: {
             "map": run.job.slug,
             "pages": len(run.route_map.pages),
             "card": card.to_report(),
-            "check": proof.state,
-            "slips_found": proof.found,
+            "check": proof.verdict,
+            "slips_found": len(proof.found),
             "slips_left": [slip.model_dump() for slip in proof.left],
             "plan_model": run.plan.model,
             "prose_model": run.prose.model,
@@ -854,8 +1171,8 @@ def _finish(
     _logger.info(
         "route_map.finished",
         slug=run.job.slug,
-        check=proof.state,
-        slips_found=proof.found,
+        check=proof.verdict,
+        slips_found=len(proof.found),
         slips_left=len(proof.left),
         repairs=run.repairs,
     )

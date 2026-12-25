@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-from cyo_adventure.core.exceptions import ValidationError
+from cyo_adventure.core.exceptions import ProviderError, ValidationError
 from cyo_adventure.generation import reading_level_loop
 from cyo_adventure.generation.concept import (
     ConceptBrief,
@@ -758,6 +758,27 @@ async def test_a_young_band_revision_that_raises_the_grade_is_refused() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_caller_can_have_pages_that_read_too_easily_left_alone() -> None:
+    """``only_simplify`` applies the one-sided rule to a band that has two sides."""
+    short = (
+        "It is wet. You sit. The dog sits. It is cold. You wait. The dog waits. " * 3
+    )
+    longer = (
+        "It is wet, so you sit by the dog, and you both wait in the cold rain. " * 3
+    )
+    doc = _doc(n_open=short)
+    provider = MockProvider(responses=[json.dumps({_TARGET_NODE: longer})])
+    pads, leaves = _ctx(provider), _ctx(provider)
+    leaves.only_simplify = True
+
+    left = await run_reading_level_loop(doc, _clean_gate(doc), leaves)
+    padded = await run_reading_level_loop(doc, _clean_gate(doc), pads)
+
+    assert (left.nodes_revised, left.passes) == (0, 0)
+    assert padded.nodes_revised == 1
+
+
+@pytest.mark.asyncio
 async def test_an_older_band_still_accepts_a_move_toward_target_from_below() -> None:
     """The guard on scope: only 3-5 and 5-8 changed.
 
@@ -771,3 +792,33 @@ async def test_an_older_band_still_accepts_a_move_toward_target_from_below() -> 
     result = await run_reading_level_loop(doc, _clean_gate(doc), _ctx(provider))
 
     assert result.nodes_revised == 1
+
+
+class _FailsAfter(MockProvider):
+    """Answers like its parent until the queue is empty, then is down."""
+
+    async def complete(self, *, system: str, prompt: str, max_tokens: int) -> Any:
+        """Answer, or fail the way an unreachable backend does."""
+        if len(self.calls) >= 2:
+            msg = "backend is down"
+            raise ProviderError(msg)
+        return await super().complete(
+            system=system, prompt=prompt, max_tokens=max_tokens
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_backend_failure_while_leveling_keeps_the_book() -> None:
+    """The book passed the gate and is not saved yet, so a failure may not cost it."""
+    story = json.dumps(_doc(n_open=HARD_BODY))
+    provider = _FailsAfter(responses=[story, story])
+
+    outcome = await generate_story(
+        _brief(), provider, PiiContext(frozenset()), max_repairs=0
+    )
+
+    assert outcome.status == "passed"
+    assert outcome.storybook is not None
+    assert _body_of(outcome.storybook, _TARGET_NODE) == HARD_BODY
+    assert outcome.stage_log[-1] == "reading_level:unavailable"
+    assert "reading_level" not in outcome.report

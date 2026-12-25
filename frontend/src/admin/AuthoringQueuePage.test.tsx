@@ -106,6 +106,51 @@ describe('AuthoringQueuePage', () => {
     )
   })
 
+  it('says of each plan what the server warned about, even when it is the same', async () => {
+    const second = { ...APPROVED_REQUEST, id: 'req-2', request_text: 'A story about a lost kite' }
+    mockGet.mockImplementation((path: string) =>
+      Promise.resolve({
+        data:
+          path === '/v1/admin/provider-allowlist'
+            ? ALLOWLIST
+            : { requests: [APPROVED_REQUEST, second] },
+      })
+    )
+    mockPost.mockResolvedValue({
+      data: {
+        request_id: 'req-1',
+        concept_id: 'c1',
+        job_id: 'job-1',
+        method: 'skeleton_fill',
+        mechanism: 'skill',
+        status: 'queued',
+        skeleton_alternatives: [],
+        warnings: ['The book will be written for ages 5-8.'],
+      },
+    })
+    const user = userEvent.setup()
+    render(<AuthoringQueuePage />)
+    await screen.findByText('A story about a lost kite')
+    const notice = screen.getByRole('status')
+    expect(notice).toBeEmptyDOMElement()
+
+    await user.click(screen.getAllByRole('button', { name: 'Build authoring plan' })[0])
+    await user.click(screen.getByRole('button', { name: 'Create plan' }))
+    await waitFor(() =>
+      expect(notice).toHaveTextContent(
+        /The plan for .A story about a friendly dragon. was created.*ages 5-8/
+      )
+    )
+    expect(notice).not.toHaveTextContent('lost kite')
+
+    await user.click(screen.getByRole('button', { name: 'Build authoring plan' }))
+    await user.click(screen.getByRole('button', { name: 'Create plan' }))
+    await waitFor(() =>
+      expect(notice).toHaveTextContent(/The plan for .A story about a lost kite. was created/)
+    )
+    expect(screen.getAllByText('The book will be written for ages 5-8.')).toHaveLength(2)
+  })
+
   it('shows a generic error alert when loading the queue throws an Error', async () => {
     mockGet.mockImplementation((path: string) => {
       if (path === '/v1/admin/provider-allowlist') return Promise.resolve({ data: ALLOWLIST })

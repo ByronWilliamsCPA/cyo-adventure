@@ -29,6 +29,7 @@ from cyo_adventure.generation.skeleton_match import (
     candidates_for_cell,
     select_skeleton_for_cell,
 )
+from cyo_adventure.story_requests import authoring_plan
 from cyo_adventure.story_requests.authoring_plan import (
     build_authoring_plan,
     eligibility_warnings,
@@ -1216,6 +1217,82 @@ async def test_route_map_unallowlisted_writing_model_is_rejected() -> None:
             new=only_the_planner,
         ),
         pytest.raises(ValidationError, match="unlisted"),
+    ):
+        await build_authoring_plan(session, request, concept, plan, actor=actor)
+
+    assert not session.added
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"review_stage2_model": "planner"},
+        {
+            "prose_provider": "openrouter",
+            "prose_model": "writer",
+            "review_stage2_model": "writer",
+        },
+    ],
+)
+async def test_route_map_refuses_the_reviewing_model_as_planner_or_writer(
+    changes: dict[str, object],
+) -> None:
+    """Such a book could never be approved, so it is refused before it is paid for."""
+    session = _FakeSession()
+    request, concept, actor = _request(), _short_prose_8_11_concept(), _admin_actor()
+    plan = _route_map_plan(provider="openrouter", **changes)
+    live = authoring_plan.settings.model_copy(update={"review_provider": "openrouter"})
+
+    with (
+        patch.object(authoring_plan, "settings", live),
+        pytest.raises(ValidationError, match="reviews this book"),
+    ):
+        await build_authoring_plan(session, request, concept, plan, actor=actor)
+
+    assert not session.added
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("changes", "live", "why"),
+    [
+        (
+            {"provider": "anthropic", "model": "claude-x-4-6"},
+            {"review_openrouter_model": "anthropic/claude-x-4.6"},
+            "reviews this book",
+        ),
+        (
+            {"provider": "openrouter", "review_stage2_model": "vendor/standby"},
+            {"openrouter_fallback_model": "vendor/standby"},
+            "stands in for",
+        ),
+        (
+            {"provider": "modal"},
+            {"modal_model": "vendor/own", "review_openrouter_model": "vendor/own:free"},
+            "reviews this book",
+        ),
+    ],
+)
+async def test_route_map_refuses_a_reviewer_that_may_stand_in_for_an_author(
+    changes: dict[str, object], live: dict[str, object], why: str
+) -> None:
+    """The same model under another key, or behind the one that was picked."""
+    session = _FakeSession()
+    request, concept, actor = _request(), _short_prose_8_11_concept(), _admin_actor()
+    settings = authoring_plan.settings.model_copy(
+        update={
+            "review_provider": "openrouter",
+            "provider_fallback_enabled": True,
+            **live,
+        }
+    )
+
+    plan = _route_map_plan(**changes)
+
+    with (
+        patch.object(authoring_plan, "settings", settings),
+        pytest.raises(ValidationError, match=why),
     ):
         await build_authoring_plan(session, request, concept, plan, actor=actor)
 

@@ -40,7 +40,7 @@ VARIATION_AXIS_KEY = "variation_axis"
 PRIOR_TITLES_KEY = "prior_titles"
 PRIOR_THEME_TAGS_KEY = "prior_theme_tags"
 
-# Route-map authoring (ADR-030). The layout has its own keys rather than reusing
+# Route-map authoring (ADR-033). The layout has its own keys rather than reusing
 # SKELETON_SLUG_KEY on purpose. A string under that key routes the job into the
 # skeleton fill, and stamps the book as a fill of that skeleton, which the
 # wording and slot checks then compare against other fills. A route-map book
@@ -108,7 +108,7 @@ class SkeletonAuthoringMetadata(TypedDict, total=False):
             can re-render the same bound skeleton for its Stage 1 check.
             ``None``/absent for a fresh_generation job, an unparameterized
             skeleton_fill job, or a pre-WS-2 job.
-        route_map_slug: ADR-030. The skeleton whose bare layout a route_map job
+        route_map_slug: ADR-033. The skeleton whose bare layout a route_map job
             is written on. Its presence is what makes a job a route-map job.
         route_map_band: The age band directory that skeleton lives in.
         prose_provider: The backend that writes a route_map job's pages, or None

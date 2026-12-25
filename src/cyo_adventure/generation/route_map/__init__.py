@@ -1,4 +1,4 @@
-"""Route-map authoring: a new story on a proven map (ADR-030).
+"""Route-map authoring: a new story on a proven map (ADR-033).
 
 A catalog skeleton is reduced to positions and consequences only
 (:mod:`.mapping`), a whole story is planned against that bare map (:mod:`.plan`,

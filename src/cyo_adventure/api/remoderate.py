@@ -236,6 +236,29 @@ def _fresh_validation_report(
     return carry_over(previous, report)
 
 
+def _recorded_backend(version: StorybookVersion) -> tuple[str | None, str | None]:
+    """Return the backend and model to repair a stored version with.
+
+    Args:
+        version: The version under review.
+
+    Returns:
+        tuple[str | None, str | None]: The pair to build a provider from, or two
+        ``None`` for the configured default.
+    """
+    label = version.provider or ""
+    # #CRITICAL: data-integrity: the worker records a provider's NAME, which is
+    # "<backend>:<model>" for one backend and "fallback[...]" for a cascade, while
+    # `build_provider` takes a bare backend. A cascade's recorded model is the leg
+    # that answered and may belong to a backend other than the default, so it is
+    # dropped together with the label.
+    # #VERIFY: tests/unit/test_remoderate_unit.py::
+    # test_a_version_the_worker_made_is_replayed_on_its_own_backend.
+    if not label or label == IMPORT_PROVIDER or label.startswith("fallback["):
+        return None, None
+    return label.partition(":")[0], version.model
+
+
 def _allow_repair_for(status: str) -> bool:
     """Return whether auto-repair may run for a storybook in ``status``.
 
@@ -808,20 +831,11 @@ async def remoderate_storybook_version(
     # in tests/unit/test_remoderate_unit.py; the repair fork itself is pinned
     # by ::test_in_review_book_allows_repair and
     # ::test_published_book_still_disallows_repair.
-    if version_row.provider == IMPORT_PROVIDER:
-        provider_override = None
-        model_override = None
-    else:
-        provider_override = version_row.provider
-        model_override = version_row.model
+    provider_override, model_override = _recorded_backend(version_row)
     # #EDGE: security: remoderation replays a stored version's provider, and the
-    # book it re-reviews belongs to a family, so it runs on the restricted lane
-    # (D1, 2026-08-23, UW-C346). A version whose stored provider is the direct
-    # `anthropic` leg is therefore refused rather than replayed. Reachable only
-    # for rows written before the lane rule; the live default has been an
-    # OpenRouter cascade throughout.
-    # #VERIFY: tests/unit/test_provider_lane.py pins what the lane refuses;
-    # tracked at UW-C346 if a legacy row ever needs a documented fallback.
+    # book it re-reviews belongs to a family, so it runs on that lane (D1, ruled
+    # 2026-08-23, amended 2026-12-25, UW-C346).
+    # #VERIFY: tests/unit/test_provider_lane.py pins what the lane refuses.
     generation_provider = build_provider(
         ctx.settings,
         provider_override=provider_override,
@@ -902,6 +916,7 @@ async def remoderate_storybook_version(
             generation_provider=generation_provider,
             pii=pii,
             allow_repair=allow_repair,
+            written_by=version_row.provider,
             # Resolved above by PROVENANCE, not by status: every in_review
             # book, plus any published book with no GenerationJob row to
             # resolve from. A job-backed published book is left UNSET here so

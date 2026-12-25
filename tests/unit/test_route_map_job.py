@@ -29,7 +29,11 @@ from cyo_adventure.generation.route_map.providers import (
     RouteMapProviders,
     StageModels,
 )
-from cyo_adventure.generation.route_map.report import carry_over, route_map_block
+from cyo_adventure.generation.route_map.report import (
+    after_rewrite,
+    carry_over,
+    route_map_block,
+)
 from cyo_adventure.generation.skeleton_match import candidates_for_cell
 from cyo_adventure.generation.usage import UsageLedger
 from tests.unit.route_map_fakes import ScriptedAuthor, request_brief, slip
@@ -169,7 +173,7 @@ class TestMakingTheBook:
     ) -> None:
         author = ScriptedAuthor()
         shelf = _ShelfSession(
-            readable=[("The Tin Whale", ["friendship"], None)],
+            readable=[("The Tin Whale", ["friendship"], "You wake.", None, None)],
             latest=[("s1", {"route_map": {"card": {"sparks": ["shape_feud"]}}})],
         )
 
@@ -185,21 +189,23 @@ class TestMakingTheBook:
 
     async def test_make_route_map_book_a_layout_that_is_gone_is_named(self) -> None:
         order = _order(ScriptedAuthor(), route_map_slug="gone", route_map_band="8-11")
+        session, settings = _ShelfSession(), Settings()
 
         with pytest.raises(ResourceNotFoundError, match="gone"):
             await make_route_map_book(
-                _ShelfSession(),  # pyright: ignore[reportArgumentType]
-                Settings(),
+                session,  # pyright: ignore[reportArgumentType]
+                settings,
                 order,
             )
 
     async def test_make_route_map_book_without_a_layout_is_refused(self) -> None:
         order = _order(ScriptedAuthor())
+        session, settings = _ShelfSession(), Settings()
 
         with pytest.raises(ResourceNotFoundError, match="names no route map"):
             await make_route_map_book(
-                _ShelfSession(),  # pyright: ignore[reportArgumentType]
-                Settings(),
+                session,  # pyright: ignore[reportArgumentType]
+                settings,
                 order,
             )
 
@@ -211,10 +217,10 @@ class TestTheShelf:
     async def test_load_shelf_tolerates_rows_of_any_shape(self) -> None:
         session = _ShelfSession(
             readable=[
-                (None, None, None),
-                (4, "x", {}),
-                ("Bare", None, {"route_map": "x"}),
-                ("Odd", ["play", 4], {"route_map": {"card": {"names": 4}}}),
+                (None, None, None, None, None),
+                (4, "x", 4, {}, None),
+                ("Bare", None, ["x"], {"route_map": "x"}, None),
+                ("Odd", ["play", 4], "", {"route_map": {"card": {"names": 4}}}, None),
             ],
             latest=[
                 ("s1", {"route_map": {"map": 4, "card": None}}),
@@ -259,11 +265,65 @@ class TestCarryOver:
         assert route_map_block(after)["slips_left"] == [slip("P04"), "odd"]
         assert before["route_map"]["slips_left"] == left
 
+    def test_carry_over_drops_a_slip_when_the_page_to_change_was_changed(self) -> None:
+        left = [slip("P04", mend_page="P02")]
+        before = {"route_map": {"check": "slips_left", "slips_left": left}}
+
+        after = route_map_block(carry_over(before, {"ok": True}, rewritten="P02"))
+
+        assert (after["check"], after["slips_left"]) == ("not_confirmed", [])
+
+    @pytest.mark.parametrize("check", ["clean", "mended"])
+    def test_carry_over_an_edited_book_is_no_longer_called_checked(
+        self, check: str
+    ) -> None:
+        before = {"route_map": {"check": check, "slips_left": []}}
+
+        edited = carry_over(before, {"ok": True}, rewritten="P02")
+        screened = carry_over(before, {"ok": True})
+
+        assert route_map_block(edited)["check"] == "not_confirmed"
+        assert route_map_block(screened)["check"] == check
+
+    def test_carry_over_forgets_the_card_of_a_book_a_person_has_edited(self) -> None:
+        card = {"premise": "A goat called Bo", "names": ["Bo"], "sparks": ["k1"]}
+        before = {"route_map": {"check": "clean", "card": card}}
+
+        after = carry_over(before, {"ok": True}, rewritten="P02")
+
+        assert route_map_block(after)["card"] == {"sparks": ["k1"]}
+
+    @pytest.mark.parametrize("fresh", [{"ok": True}, {"ok": True, "findings": ["new"]}])
+    def test_carry_over_keeps_the_notes_on_pages_nobody_has_touched(
+        self, fresh: dict[str, Any]
+    ) -> None:
+        """No later validator run can say again that a page is a stub."""
+        notes = [{"rule_id": "RM-2", "node_id": page} for page in ("P02", "P04")]
+        stale = {"rule_id": "RL-13", "node_id": "P04"}
+        before = {"findings": [*notes, stale, "odd"], "route_map": {"map": "m"}}
+
+        edited = carry_over(before, fresh, rewritten="P02")
+        screened = carry_over(before, fresh)
+
+        assert edited["findings"] == [notes[1], *fresh.get("findings", [])]
+        assert screened["findings"] == [*notes, *fresh.get("findings", [])]
+
     @pytest.mark.parametrize("before", [None, {}, {"route_map": None}])
     def test_carry_over_adds_nothing_to_any_other_book(
         self, before: dict[str, object] | None
     ) -> None:
         assert carry_over(before, {"ok": True}) == {"ok": True}
+
+
+def test_after_rewrite_touches_only_a_book_with_a_route_check() -> None:
+    checked = {"ok": True, "route_map": {"check": "mended", "map": "m"}}
+
+    assert after_rewrite(None) is None
+    assert after_rewrite({"ok": True}) == {"ok": True}
+    assert route_map_block(after_rewrite(checked)) == {
+        "check": "not_confirmed",
+        "map": "m",
+    }
 
 
 def test_a_stored_block_is_plain_json() -> None:

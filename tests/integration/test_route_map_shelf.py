@@ -60,7 +60,15 @@ async def _book(
         StorybookVersion(
             storybook_id=f"s_{title}",
             version=1,
-            blob={"title": title, "metadata": {"themes": ["friendship"]}},
+            blob={
+                "title": title,
+                "metadata": {"themes": ["friendship"]},
+                "start_node": changes.get("start_node", "P01"),
+                "nodes": [
+                    {"id": "P99", "body": "The end."},
+                    {"id": "P01", "body": changes.get("opening", "You wake.")},
+                ],
+            },
             validation_report=changes.get("report"),
             approved_by=changes.get("approved_by", guardian_id),
             created_at=_START + timedelta(days=day),
@@ -91,10 +99,53 @@ async def test_load_shelf_shows_only_books_the_family_can_open(
         shelf = await load_shelf(session, ours[0])
         shared_only = await load_shelf(session, None)
 
-    assert [card.title for card in shelf.cards] == ["ours-new", "shared", "ours-old"]
+    assert [card.title for card in shelf.cards] == ["ours-new", "ours-old", "shared"]
     assert shelf.cards[0].premise == "p"
-    assert shelf.cards[2].themes == ("friendship",)
+    assert shelf.cards[1].themes == ("friendship",)
     assert [card.title for card in shared_only.cards] == ["shared"]
+
+
+async def test_load_shelf_describes_a_shared_book_by_its_approved_text_alone(
+    sessions: async_sessionmaker[AsyncSession],
+) -> None:
+    """Its card was made from another child's words, and nobody ever read it."""
+    async with sessions() as session:
+        ours, theirs = await _family(session, "ours"), await _family(session, "theirs")
+        report = _report("m1", "k1")
+        await _book(session, "ours", ours, 1, report=report)
+        await _book(
+            session,
+            "shared",
+            theirs,
+            2,
+            visibility="catalog",
+            report=report,
+            opening="A {~HERO:friend~} waves. " + "The boat drifts on. " * 30,
+        )
+
+        own, shared = (await load_shelf(session, ours[0])).cards
+
+    assert (own.premise, own.opening) == ("p", "")
+    assert (shared.premise, shared.sparks) == ("", ())
+    assert shared.opening.startswith("A friend waves. The boat")
+    assert len(shared.opening) < 310
+
+
+@pytest.mark.parametrize(
+    ("start_node", "opening"),
+    [("P01", "You wake."), ("P99", "The end."), ("P50", ""), (None, "")],
+)
+async def test_load_shelf_quotes_the_page_a_book_starts_on(
+    sessions: async_sessionmaker[AsyncSession], start_node: str | None, opening: str
+) -> None:
+    """Some layouts list an ending first, which is no way to describe a book."""
+    async with sessions() as session:
+        ours = await _family(session, "ours")
+        await _book(session, "ours", ours, 1, start_node=start_node)
+
+        (card,) = (await load_shelf(session, ours[0])).cards
+
+    assert card.opening == opening
 
 
 async def test_load_shelf_counts_layouts_and_sparks_of_drafts_too(

@@ -917,18 +917,26 @@ describe('ReviewDetailPage', () => {
         const text = await measuresText({
           result: 'slips_left',
           slips: [
-            { node_id: 'P02', problem: 'Pip is not here yet', quote: 'Pip waves' },
+            {
+              node_id: 'P02',
+              problem: 'Pip is not here yet',
+              quote: 'Pip waves',
+              change_node_id: 'P01',
+              suggestion: 'Say who Pip is.',
+            },
             { node_id: 'P05', problem: 'A lamp is lit twice', quote: '', confuses_reader: false },
           ],
         })
         expect(text).toContain('P02: Pip is not here yetPip waves')
+        expect(text).toContain('The page to change is P01. Suggested: Say who Pip is.')
         expect(text).toContain('P05: A lamp is lit twice (a small one)')
         expect(screen.getByText('Read the routes')).toBeInTheDocument()
       })
 
-      it('says when every page it named has since been edited', async () => {
-        const text = await measuresText({ result: 'slips_left', slips: [] })
-        expect(text).toContain('has been edited since')
+      it('says when the result of following the routes no longer holds', async () => {
+        const text = await measuresText({ result: 'not_confirmed', slips: [] })
+        expect(text).toContain('the result cannot be relied on: pages have changed since')
+        expect(screen.getByText('Read the routes')).toBeInTheDocument()
       })
 
       it('never reads as checked when nobody followed the routes', async () => {

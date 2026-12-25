@@ -121,26 +121,22 @@ const ROUTE_CHECK_COPY: Record<RouteCheckView['result'], string> = {
   clean: 'Every route was followed and nothing was found wrong.',
   mended: 'Every route was followed, and what was found wrong has been rewritten.',
   slips_left: 'These pages still do not fit a route that leads to them.',
-  not_confirmed: 'Pages were rewritten after the check and have not been followed again.',
+  not_confirmed:
+    'The routes were followed, but the result cannot be relied on: pages have changed since, or part of the answer could not be read.',
   not_run: 'Nobody has followed the routes of this book yet. Read more than one before approving.',
 }
 
 /**
- * What the route check of a route-map book found (ADR-030). The usual gate looks
+ * What the route check of a route-map book found (ADR-033). The usual gate looks
  * at pages one at a time, so a page that mentions someone the reader never met
  * on this route passes it. This is the only place a reviewer is told.
  */
 function RouteCheckItem({ check }: { check: RouteCheckView }) {
   const slips = check.slips ?? []
-  const settled = check.result === 'slips_left' && slips.length === 0
   return (
     <li className="review-measures__item">
       <span className="review-measures__label">Route check</span>
-      <span>
-        {settled
-          ? 'Every page the check named has been edited since. The routes were not followed again.'
-          : ROUTE_CHECK_COPY[check.result]}
-      </span>
+      <span>{ROUTE_CHECK_COPY[check.result]}</span>
       {check.result === 'clean' || check.result === 'mended' ? null : (
         <FlagBadge tone="flag" label="Read the routes" />
       )}
@@ -150,6 +146,13 @@ function RouteCheckItem({ check }: { check: RouteCheckView }) {
             <li key={`${slip.node_id}-${index}`}>
               <strong>{slip.node_id}</strong>: {slip.problem}
               {slip.quote ? <q className="review-measures__quote">{slip.quote}</q> : null}
+              {slip.change_node_id && slip.change_node_id !== slip.node_id ? (
+                <span>
+                  {' '}
+                  The page to change is <strong>{slip.change_node_id}</strong>.
+                </span>
+              ) : null}
+              {slip.suggestion ? <span> Suggested: {slip.suggestion}</span> : null}
               {slip.confuses_reader === false ? (
                 <span className="cyo-text-muted"> (a small one)</span>
               ) : null}
@@ -1220,8 +1223,9 @@ function ReviewDetailPageInner() {
         <div className="review-group" id="validator-findings">
           <h2>Validator findings</h2>
           <p className="cyo-text-muted">
-            Read-only projections from the deterministic validation gate (reading level and
-            words-per-node); these never gate approval.
+            Read-only notes from the automatic checks: reading level, words per page and, for a book
+            written on a route map, pages left too short, too long, with options that do not fit, or
+            showing a page number. These never gate approval.
           </p>
           <ul className="review-findings">
             {validatorFindings.map((finding) => (

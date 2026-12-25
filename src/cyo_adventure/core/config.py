@@ -546,7 +546,7 @@ class Settings(BaseSettings):
     # (see generation/route_map/providers.py).
     anthropic_effort: EffortLevel = "default"
 
-    # Route-map authoring (ADR-030). The page limit is about time, not taste: the
+    # Route-map authoring (ADR-033). The page limit is about time, not taste: the
     # whole plan is one answer, and past roughly this size it stops fitting inside
     # one provider call and the job's own timeout. Every short and medium layout up
     # to age 11 is under it.

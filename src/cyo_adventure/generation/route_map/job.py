@@ -47,9 +47,13 @@ __all__ = [
     "stage_providers",
 ]
 
-# Share of the job's time after which no further polishing starts. The rest is
-# for the call in flight, moderation, and saving the book.
+# Share of the job's time after which no further polishing starts, and the share at
+# which a polishing call still in flight is given up. The rest is for moderation
+# and for saving the book. Only the mend of a book the gate blocks, which would
+# otherwise be lost, may run on to the last share.
 _POLISH_SHARE: Final = 0.6
+_CUTOFF_SHARE: Final = 0.75
+_RESCUE_SHARE: Final = 0.9
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,6 +190,10 @@ async def make_route_map_book(
             recent_sparks=shelf.recent_sparks,
             limits=RouteMapLimits(
                 polish_deadline_seconds=_POLISH_SHARE
+                * settings.generation_job_timeout_seconds,
+                polish_cutoff_seconds=_CUTOFF_SHARE
+                * settings.generation_job_timeout_seconds,
+                rescue_cutoff_seconds=_RESCUE_SHARE
                 * settings.generation_job_timeout_seconds,
             ),
         )

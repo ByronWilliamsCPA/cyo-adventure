@@ -104,7 +104,7 @@ interface AuthoringPlanDialogProps {
  * at request-approval time, by StoryRequestQueue) as read-only context; this
  * dialog only picks HOW the story gets written, not those fields.
  *
- * `route_map` (ADR-030) plans a new story on a skeleton's bare layout. It asks
+ * `route_map` (ADR-033) plans a new story on a skeleton's bare layout. It asks
  * for the model that plans and checks, and optionally for a second one that
  * writes the pages. It has no prep step, so `prep_model` is sent as the planning
  * model rather than asked for.

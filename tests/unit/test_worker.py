@@ -37,6 +37,7 @@ from cyo_adventure.generation.provider import (
     _CANNED_STORY_JSON,
     MockProvider,
     build_provider,
+    models_that_may_answer,
 )
 from cyo_adventure.generation.providers import (
     AnthropicProvider,
@@ -191,6 +192,32 @@ class TestBuildProviderLive:
             "openrouter:google/gemma-4-31b-it:free",
             "modal:google/gemma-4-26b-a4b-it",
         ]
+
+    @pytest.mark.parametrize("fallback", [True, False])
+    @pytest.mark.parametrize("modal_url", ["https://example--cyo.modal.run/v1", None])
+    @pytest.mark.parametrize("backend", ["openrouter", "modal", "anthropic"])
+    def test_the_models_that_may_answer_are_the_legs_that_are_built(
+        self, backend: str, modal_url: str | None, fallback: bool
+    ) -> None:
+        """The plan check names the cascade without building it, so the two can drift."""
+        if backend == "modal" and modal_url is None:
+            modal_url = "https://example--cyo.modal.run/v1"
+        settings = Settings(  # type: ignore[call-arg]
+            openrouter_api_key="test-key",
+            anthropic_api_key="test-key",
+            openrouter_fallback_model="vendor/standby",
+            modal_base_url=modal_url,
+            modal_model="vendor/own",
+            provider_fallback_enabled=fallback,
+        )
+
+        built = build_provider(
+            settings, provider_override=backend, model_override="vendor/named"
+        )
+
+        legs = built.legs if isinstance(built, FallbackProvider) else [built]
+        named = models_that_may_answer(settings, backend, "vendor/named")
+        assert [leg.model for leg in legs] == list(named)  # type: ignore[attr-defined]
 
     def test_openrouter_without_modal_degrades_to_two_leg_cascade(self) -> None:
         """An unconfigured Modal endpoint drops the leg rather than failing the build.

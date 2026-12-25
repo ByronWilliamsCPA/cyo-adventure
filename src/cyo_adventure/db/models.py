@@ -1501,8 +1501,10 @@ class StorybookVersion(CreatedAtMixin, Base):
     # provenance recorded, which degrades to "unknown" for display, not an error.
     provider: Mapped[str | None] = mapped_column(String(120), default=None)
     # Which production skeleton (skeletons/<band>/<slug>.json) this version was
-    # filled from, or None for a fresh_generation version, an imported book, or
-    # any version predating this column (WS-C PR2). Set once, at persist time,
+    # filled from, or None for a fresh_generation or route_map version, an
+    # imported book, or any version predating this column (WS-C PR2). A route_map
+    # version records its layout in validation_report["route_map"] instead,
+    # because it carries none of the skeleton's text. Set once, at persist time,
     # from the job's authoring_metadata["skeleton_slug"]; never backfilled.
     skeleton_slug: Mapped[str | None] = mapped_column(String(120), default=None)
     cover_image_url: Mapped[str | None] = mapped_column(String(512), default=None)
@@ -2700,7 +2702,9 @@ class GenerationJob(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
     # dict, "review_stage1_model": str | None, "review_stage2_model": str |
     # None} for method="skeleton_fill" jobs (see
     # story_requests/authoring_plan.py::build_authoring_plan); the two
-    # review_* overrides are always written but may be null. None for
+    # review_* overrides are always written but may be null. A
+    # method="route_map" job (ADR-033) carries "route_map_slug" and
+    # "route_map_band" in place of "skeleton_slug". None for
     # method="fresh_generation" jobs. No DB-level constraint enforces this.
     # #VERIFY: readers (api/generation.py::get_generation_job,
     # generation/worker.py::_review_stage2_override) must tolerate a missing or

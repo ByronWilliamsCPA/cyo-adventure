@@ -38,11 +38,12 @@ GenerationLane = Literal["family", "admin"]
 # reach (D1, ruled 2026-08-23; UW-C346, amended 2026-12-25). D1 originally left
 # the direct ``anthropic`` leg out, because the only Anthropic account the
 # operator had was a personal subscription, and serving families through one is
-# outside its terms. The owner lifted that on 2026-12-25 for a different
-# arrangement: a pay-as-you-go API key (``ANTHROPIC_API_KEY``), which is what
-# this leg authenticates with. The ruling is about the KIND of credential, so
-# pointing this leg at a subscription's token would put the original objection
-# back in force.
+# outside its terms. The owner lifted that on 2026-12-25 for an API key with
+# its own credits (``ANTHROPIC_API_KEY``), which is what this leg authenticates
+# with. The ruling is about the KIND of credential, so pointing this leg at a
+# subscription's sign-in token would put the original objection back in force.
+# Whether those credits may pay for other families' books is for the operator to
+# confirm with the vendor first (ADR-033 section 6); no code can check it.
 # This set is the only place the rule is written down, and ``build_provider``
 # defaults to the lane it constrains, so a provider added later is refused for
 # families until someone names it here.
@@ -895,6 +896,34 @@ def build_provider(
 
     msg = f"unknown generation_provider '{provider}'"
     raise ConfigurationError(msg)
+
+
+def models_that_may_answer(
+    settings: Settings, provider: str, model: str
+) -> tuple[str, ...]:
+    """Return every model that may answer for a named provider and model.
+
+    Args:
+        settings: The application settings instance.
+        provider: The backend, as :func:`build_provider` takes it.
+        model: The model asked for.
+
+    Returns:
+        tuple[str, ...]: The model asked for, and after it those that
+        :func:`build_provider` puts behind it.
+    """
+    # #ASSUME: data-integrity: this repeats the cascade build_provider assembles,
+    # without building it, because a caller may ask before any credential is needed.
+    # #VERIFY: tests/unit/test_worker.py::TestBuildProviderLive::
+    # test_the_models_that_may_answer_are_the_legs_that_are_built.
+    if provider == "modal":
+        return (settings.modal_model or model,)
+    if provider != "openrouter" or not settings.provider_fallback_enabled:
+        return (model,)
+    models = [model, settings.openrouter_fallback_model]
+    if settings.modal_leg_configured and settings.modal_model:
+        models.append(settings.modal_model)
+    return tuple(models)
 
 
 def make_canned_story_response(story_dict: dict[str, object]) -> str:

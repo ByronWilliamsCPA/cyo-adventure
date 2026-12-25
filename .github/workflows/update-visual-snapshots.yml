@@ -23,6 +23,9 @@
 # "Outstanding decisions" nav entry, which renders on all of them. The review
 # and queue baselines moved on their own account (ranked findings lead the
 # detail page; the queue row now names its top finding).
+# Bump: 2026-12-25 regenerate after the authoring dialog gained a third method,
+# "Route map" (ADR-033). Only authoring-plan-dialog-chromium-linux.png should
+# move; any other changed baseline is worth a look before it is accepted.
 # Re-run trigger: touch this file (a comment bump is enough) and push to a
 # feature branch to regenerate after a UI change or a merge from main.
 #

@@ -1,19 +1,22 @@
 """Story cards: a short record of what each finished book was about.
 
 A planner told "be original" has nothing to be original against. A card is what
-it is given instead: enough of a book to steer away from (premise, setting,
-habit, names), and nothing of a child's own request. Cards are built from a plan,
-stored with the version's validation report, and read back for later books.
+it is given instead: enough of a book to steer away from. For a family's own books
+that is what the plan said (premise, setting, habit, names), stored with the
+version's validation report. For everybody else's it is the title, the themes and
+the opening lines of the approved book, which this family can already read: nobody
+has looked at a plan, and it was made from another child's words.
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import TYPE_CHECKING, Final, cast
 
 from cyo_adventure.core.exceptions import ValidationError
 from cyo_adventure.generation.pii import assert_prompt_pii_safe
+from cyo_adventure.storybook.sentinels import strip_sentinels
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -21,10 +24,11 @@ if TYPE_CHECKING:
     from cyo_adventure.generation.pii import PiiContext
     from cyo_adventure.generation.route_map.plan import StoryPlan
 
-__all__ = ["StoryCard", "card_of", "read_card", "shelf_text"]
+__all__ = ["StoryCard", "card_of", "read_card", "shelf_text", "with_opening"]
 
 _MAX_FIELD_CHARS: Final = 400
 _MAX_LIST_ITEMS: Final = 24
+_MAX_OPENING_CHARS: Final = 300
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +46,8 @@ class StoryCard:
         names (tuple[str, ...]): The names it used.
         themes (tuple[str, ...]): Its theme tags.
         sparks (tuple[str, ...]): The spark keys it was planned from.
+        opening (str): How the approved book begins. Given when there is no
+            premise to give.
     """
 
     title: str
@@ -53,6 +59,7 @@ class StoryCard:
     names: tuple[str, ...] = ()
     themes: tuple[str, ...] = ()
     sparks: tuple[str, ...] = ()
+    opening: str = ""
 
     def to_report(self) -> dict[str, object]:
         """Render the card for storage.
@@ -107,6 +114,25 @@ def _strings(value: object) -> tuple[str, ...]:
         for item in cast("list[object]", value)[:_MAX_LIST_ITEMS]
         if isinstance(item, str)
     )
+
+
+def with_opening(card: StoryCard, body: object) -> StoryCard:
+    """Describe a book by how it begins when nothing better may be said of it.
+
+    Args:
+        card: The card.
+        body: The first page of the approved book, of any shape.
+
+    Returns:
+        StoryCard: The card, with the opening added unless it has a premise. Name
+        placeholders are replaced by the plain word they stand for.
+    """
+    if card.premise or not isinstance(body, str):
+        return card
+    text = " ".join(strip_sentinels(body).split())
+    if len(text) > _MAX_OPENING_CHARS:
+        text = text[:_MAX_OPENING_CHARS].rpartition(" ")[0] + " ..."
+    return replace(card, opening=text)
 
 
 def read_card(stored: object, *, title: str, themes: Iterable[str]) -> StoryCard:

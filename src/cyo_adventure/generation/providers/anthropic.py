@@ -35,6 +35,7 @@ from cyo_adventure.generation.providers._base import (
     run_with_retries,
     strip_code_fences,
 )
+from cyo_adventure.generation.skeleton import resolve_output_cap
 from cyo_adventure.generation.usage import Completion, TokenUsage, coerce_token_count
 
 # Anthropic status codes worth retrying against the same model. Matches the
@@ -76,6 +77,13 @@ _NO_EFFORT_MODEL_PREFIXES: Final[tuple[str, ...]] = (
     "claude-haiku-4",
     "claude-sonnet-4-5",
 )
+
+# Tokens added to a caller's limit for a model that thinks. The API counts hidden
+# reasoning against ``max_tokens``, while callers size their limit for the text
+# they want back: a limit of 4,096 for a page of JSON can be gone before the first
+# word of it. Reasoning of up to 8,192 tokens has been measured on prompts of this
+# size (moderation/stages.py). A limit is not a charge, so a generous one is free.
+_THINKING_ALLOWANCE: Final[int] = 16_000
 
 # The two stop reasons that mean "cut off at a limit". Reported to callers as
 # ``finish_reason="length"``, the spelling every other adapter's truncation
@@ -124,6 +132,7 @@ class AnthropicProvider:
         self._effort: Final[AnthropicEffort | None] = (
             None if model.startswith(_NO_EFFORT_MODEL_PREFIXES) else effort
         )
+        self._thinks: Final[bool] = not model.startswith(_NO_EFFORT_MODEL_PREFIXES)
         self._max_retries: Final[int] = max_retries
         self._backoff_base_seconds: Final[float] = backoff_base_seconds
         self._client: Final[anthropic.AsyncAnthropic] = (
@@ -154,7 +163,8 @@ class AnthropicProvider:
         Args:
             system: System-role instructions.
             prompt: User-role prompt content.
-            max_tokens: Upper bound on response length in tokens.
+            max_tokens: Upper bound on the length of the text in tokens. A model
+                that thinks gets an allowance for it on top.
 
         Returns:
             The completion text with any wrapping markdown code fence stripped,
@@ -171,13 +181,29 @@ class AnthropicProvider:
         # #VERIFY: tests assert transient (429/connection-error) -> retry,
         # 401/404 -> leg_fatal ProviderError, and exhausted transient ->
         # ProviderError(leg_fatal=False).
+        limit = self._limit_for(max_tokens)
         return await run_with_retries(
-            lambda: self._attempt(system, prompt, max_tokens),
+            lambda: self._attempt(system, prompt, limit),
             provider="anthropic",
             model=self._model,
             max_retries=self._max_retries,
             backoff_base_seconds=self._backoff_base_seconds,
         )
+
+    def _limit_for(self, max_tokens: int) -> int:
+        """Return the output limit to send for the text a caller wants.
+
+        Args:
+            max_tokens: The caller's limit on the text.
+
+        Returns:
+            int: The limit including room to think, never above what the model
+            takes. A caller that already asks for more is left alone.
+        """
+        if not self._thinks:
+            return max_tokens
+        ceiling = resolve_output_cap(self._model)
+        return max(max_tokens, min(max_tokens + _THINKING_ALLOWANCE, ceiling))
 
     async def _attempt(self, system: str, prompt: str, max_tokens: int) -> Completion:
         """Perform one Messages API call and map the outcome to text or ProviderError.

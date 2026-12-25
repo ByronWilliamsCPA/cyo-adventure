@@ -2044,6 +2044,30 @@ class TestAnthropicStreaming:
         assert "output_config" not in body
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("model", "asked", "sent"),
+        [
+            ("claude-opus-5-6", 4_096, 20_096),
+            ("claude-opus-5-6", 200_000, 200_000),
+            ("claude-haiku-4-5", 4_096, 4_096),
+        ],
+    )
+    async def test_a_model_that_thinks_is_given_room_to(
+        self, model: str, asked: int, sent: int
+    ) -> None:
+        """Hidden reasoning counts against the limit a caller set for its text."""
+        seen: list[int] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(json.loads(request.content)["max_tokens"])
+            return _anthropic_ok("ok")
+
+        provider = self._provider(handler, model=model)
+        await provider.complete(system="s", prompt="p", max_tokens=asked)
+
+        assert seen == [sent]
+
+    @pytest.mark.asyncio
     async def test_a_cut_off_answer_reports_length(self) -> None:
         """Truncation arrives under the same spelling as every other adapter."""
         provider = self._provider(

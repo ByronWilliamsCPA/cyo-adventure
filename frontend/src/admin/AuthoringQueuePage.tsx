@@ -16,6 +16,15 @@ type LoadState =
   | { kind: 'error'; message: string }
   | { kind: 'ready'; requests: StoryRequestView[]; allowlistRows: AllowlistView[] }
 
+/** What the server warned about when one request's plan was created. */
+interface PlanNotes {
+  requestId: string
+  title: string
+  warnings: string[]
+}
+
+const requestTitle = (request: StoryRequestView) => request.request_text ?? 'Untitled request'
+
 /**
  * Admin-only queue of approved story requests awaiting an authoring plan
  * (WS-C): the step between a guardian/admin approving a request
@@ -32,6 +41,7 @@ export function AuthoringQueuePage() {
 
   const [state, setState] = useState<LoadState>({ kind: 'loading' })
   const [planningId, setPlanningId] = useState<string | null>(null)
+  const [planNotes, setPlanNotes] = useState<PlanNotes[]>([])
 
   useEffect(() => {
     let cancelled = false
@@ -80,6 +90,27 @@ export function AuthoringQueuePage() {
         provider, the specific model). Age band, length, and style were already set when the request
         was approved and cannot be changed here.
       </p>
+      {/* Always mounted, so a screen reader hears each notice as it arrives. Every
+          plan adds its own, since two plans can earn the same warning. */}
+      <div role="status">
+        {planNotes.map((plan) => (
+          <div
+            key={plan.requestId}
+            className="console__notice cyo-card"
+            data-testid={`plan-notes-${plan.requestId}`}
+          >
+            <p>
+              The plan for &ldquo;{plan.title}&rdquo; was created. Before the book is written, know
+              that:
+            </p>
+            <ul>
+              {plan.warnings.map((warning) => (
+                <li key={warning}>{warning}</li>
+              ))}
+            </ul>
+          </div>
+        ))}
+      </div>
       {requests.length === 0 ? (
         <p className="console__muted cyo-text-muted">
           No approved requests are waiting for an authoring plan.
@@ -89,7 +120,7 @@ export function AuthoringQueuePage() {
           {requests.map((req) => (
             <li key={req.id} className="console-row cyo-card" data-testid={`request-${req.id}`}>
               <div className="console-row__body">
-                <p className="console-row__title">{req.request_text ?? 'Untitled request'}</p>
+                <p className="console-row__title">{requestTitle(req)}</p>
                 <p className="console__muted cyo-text-muted">
                   {req.age_band} · {req.length ?? 'length not set'} · {req.narrative_style}
                 </p>
@@ -113,7 +144,13 @@ export function AuthoringQueuePage() {
             // alert and stays open on failure, matching ProfileFormDialog's
             // convention), so a rejection here just propagates uncaught and
             // this row is only removed once the plan actually succeeds.
-            await authoringPlanApi.createPlan(planningRequest.id, body)
+            const plan = await authoringPlanApi.createPlan(planningRequest.id, body)
+            const warnings = plan.warnings ?? []
+            if (warnings.length > 0) {
+              const { id: requestId } = planningRequest
+              const title = requestTitle(planningRequest)
+              setPlanNotes((prev) => [...prev, { requestId, title, warnings }])
+            }
             setState((prev) =>
               prev.kind === 'ready'
                 ? { ...prev, requests: prev.requests.filter((r) => r.id !== planningRequest.id) }

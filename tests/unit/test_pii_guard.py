@@ -7,6 +7,8 @@ exception never echoes the actual PII value.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from cyo_adventure.core.exceptions import ValidationError
@@ -479,4 +481,88 @@ def test_pattern_check_applies_to_protagonist_name_field_content() -> None:
     ctx = make_ctx()
     prompt = 'You are "captain.rosa@example.com", a brave explorer.'
     with pytest.raises(ValidationError, match=r"prompt contains PII-shaped content"):
+        assert_prompt_pii_safe(prompt, forbidden=ctx)
+
+
+# ---------------------------------------------------------------------------
+# Text that reaches a prompt inside JSON
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("line_break", ["\n", "\r\n", "\t", "\f"])
+def test_a_name_after_an_escaped_line_break_is_matched(line_break: str) -> None:
+    """In JSON a line break is a backslash and a letter, which hides the name.
+
+    ``\\nMira`` reads as one word, ``nMira``, so a page that opened a paragraph
+    with a child's name went out unnoticed.
+    """
+    ctx = make_ctx(frozenset({"Mira"}))
+    prompt = json.dumps({"body": f"The door opens.{line_break}Mira waves."})
+
+    with pytest.raises(ValidationError):
+        assert_prompt_pii_safe(prompt, forbidden=ctx)
+
+
+@pytest.mark.unit
+def test_an_accented_name_written_as_a_json_escape_is_matched() -> None:
+    """``json.dumps`` spells a letter outside ASCII as an escape by default."""
+    ctx = make_ctx(frozenset({"Zo\u00eb"}))
+    prompt = json.dumps({"body": "Zo\u00eb waves."})
+    assert "\\u00eb" in prompt
+
+    with pytest.raises(ValidationError):
+        assert_prompt_pii_safe(prompt, forbidden=ctx)
+
+
+@pytest.mark.unit
+def test_an_address_after_an_escaped_line_break_is_matched() -> None:
+    """The address and phone patterns read the same undone copy."""
+    prompt = json.dumps({"body": "Home at last.\n12 Elm Street is dark."})
+    ctx = make_ctx()
+
+    with pytest.raises(ValidationError):
+        assert_prompt_pii_safe(prompt, forbidden=ctx)
+
+
+@pytest.mark.unit
+def test_undoing_escapes_does_not_flag_ordinary_pages() -> None:
+    """A name that only appears inside another word is still not a match."""
+    ctx = make_ctx(frozenset({"Ned"}))
+    prompt = json.dumps({"body": "You turned.\nNobody planned this.\tTuned out."})
+
+    assert_prompt_pii_safe(prompt, forbidden=ctx)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", ['Sam "Bug" Lee', "Sam\\Lee", "Sam/Lee"])
+@pytest.mark.parametrize("ensure_ascii", [True, False])
+def test_a_name_json_has_to_escape_is_matched(name: str, ensure_ascii: bool) -> None:
+    """A quoted nickname is written with a backslash in the middle of it."""
+    prompt = json.dumps(
+        {"body": f"A tale for {name} please"}, ensure_ascii=ensure_ascii
+    )
+    ctx = make_ctx(frozenset({name}))
+
+    with pytest.raises(ValidationError):
+        assert_prompt_pii_safe(prompt, forbidden=ctx)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("name", ["Mira", 'Sam "Bug" Lee'])
+def test_a_name_in_json_inside_json_is_matched(name: str) -> None:
+    """Each layer of wrapping escapes the escapes of the one before."""
+    prompt = json.dumps({"page": json.dumps({"body": f"It opens.\n{name} waves."})})
+    ctx = make_ctx(frozenset({name}))
+
+    with pytest.raises(ValidationError):
+        assert_prompt_pii_safe(prompt, forbidden=ctx)
+
+
+@pytest.mark.unit
+def test_a_prompt_escaped_without_end_is_refused() -> None:
+    """What cannot be read to the end cannot be called safe."""
+    prompt, ctx = "\\" + "u005c" * 40, make_ctx()
+
+    with pytest.raises(ValidationError, match="escaped too deeply"):
         assert_prompt_pii_safe(prompt, forbidden=ctx)

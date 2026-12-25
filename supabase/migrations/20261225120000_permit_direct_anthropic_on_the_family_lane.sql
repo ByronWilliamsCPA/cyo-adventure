@@ -4,10 +4,11 @@
 -- direct `anthropic` provider because the only Anthropic account available then
 -- was the operator's personal SUBSCRIPTION, and serving families through one is
 -- outside its terms. The owner amended the ruling on 2026-12-25: the leg now
--- bills a pay-as-you-go API key, which carries no such restriction. The
--- amendment is recorded in
+-- bills an API key with its own credits instead. Which terms that account is on
+-- is still to be confirmed before the first real family job. The amendment is
+-- recorded in
 -- docs/planning/generation-review-workstream-plan-2026-08-22.md section 3 and in
--- docs/planning/adr/adr-030-route-map-authoring.md.
+-- docs/planning/adr/adr-033-route-map-authoring.md.
 --
 -- Two changes, both keeping the database and `generation/provider.py::
 -- FAMILY_LANE_PROVIDERS` in agreement:

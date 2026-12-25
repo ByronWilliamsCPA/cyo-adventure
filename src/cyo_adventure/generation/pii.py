@@ -104,6 +104,64 @@ __all__ = [
 _KEPT_WHITESPACE = frozenset("\t\n\r\f\v ")
 
 
+# Any escape JSON writes inside a string: a character put after a backslash,
+# whitespace, or a character written as its number.
+_JSON_ESCAPE_RE = re.compile(r'\\(?:(["\\/])|[nrtbf]|u([0-9a-fA-F]{4}))')
+
+# How often JSON may be wrapped in JSON before a prompt is refused unread. Real
+# prompts need one pass, or two where a request itself holds JSON.
+_MAX_ESCAPE_PASSES = 8
+
+
+def _undo_json_escapes(text: str) -> str:
+    r"""Turn the escapes JSON writes inside a string back into what they stand for.
+
+    Most prompts carry their data as JSON, where a line break is the two
+    characters ``\`` and ``n``. A name at the start of a line then has a letter
+    directly in front of it, and no whole-word match can see it. A quoted
+    nickname has a backslash in the middle of it.
+
+    Args:
+        text: The prompt.
+
+    Returns:
+        str: The prompt with one layer of escapes undone: whitespace as spaces,
+        everything else as itself.
+    """
+
+    def plain(match: re.Match[str]) -> str:
+        character, code = match.group(1), match.group(2)
+        if character is not None:
+            return character
+        return " " if code is None else chr(int(code, 16))
+
+    return _JSON_ESCAPE_RE.sub(plain, text)
+
+
+def _readings(prompt: str) -> str:
+    """Return the prompt together with every reading of it as JSON.
+
+    Args:
+        prompt: The prompt.
+
+    Returns:
+        str: The prompt and each reading, folded and joined by line breaks.
+
+    Raises:
+        ValidationError: If undoing its escapes comes to no end, so that what a
+            provider would read in it cannot be screened.
+    """
+    readings = [_fold_for_match(prompt)]
+    for _ in range(_MAX_ESCAPE_PASSES):
+        plain = _undo_json_escapes(prompt)
+        if plain == prompt:
+            return "\n".join(readings)
+        prompt = plain
+        readings.append(_fold_for_match(prompt))
+    msg = "prompt is escaped too deeply to be screened for identifying details"
+    raise ValidationError(msg)
+
+
 def _fold_for_match(text: str) -> str:
     """Normalize text so invisible or compatibility-form evasions cannot hide PII.
 
@@ -248,8 +306,9 @@ def assert_prompt_pii_safe(prompt: str, *, forbidden: PiiContext) -> None:
 
     Raises:
         ValidationError: If the prompt contains any name token from
-            ``forbidden``, or any email/phone/address-shaped text. The
-            message identifies the kind of match but omits the value.
+            ``forbidden``, or any email/phone/address-shaped text, or is
+            escaped too deeply to be read. The message identifies the kind of
+            match but omits the value.
 
     Example:
         >>> ctx = PiiContext(child_names=frozenset({"Emma"}))
@@ -258,7 +317,16 @@ def assert_prompt_pii_safe(prompt: str, *, forbidden: PiiContext) -> None:
     """
     # Fold once: NFKC + strip invisibles so evasion by zero-width insertion or
     # compatibility-form spelling cannot slip a name past the guard.
-    folded_prompt = _fold_for_match(prompt)
+    # #CRITICAL: security: the prompt is read again with its JSON escapes undone, or
+    # a name that opens a line of a child's request, or has a quotation mark in it,
+    # goes out unseen. JSON inside JSON is undone one layer at a time, and every
+    # reading is screened, so undoing an escape can only ever add a match and never
+    # hide one.
+    # #VERIFY: tests/unit/test_pii_guard.py::
+    # test_a_name_after_an_escaped_line_break_is_matched and
+    # ::test_a_name_json_has_to_escape_is_matched and
+    # ::test_a_prompt_escaped_without_end_is_refused.
+    folded_prompt = _readings(prompt)
 
     # Screen name tokens with lookaround-anchored matching.
     for name in forbidden.child_names:

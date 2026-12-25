@@ -54,11 +54,14 @@ class PageProblem:
         fatal (bool): Whether no book can be made until it is fixed. The rest
             are worth one request to put right and can be settled without a
             model if that fails.
+        kind (str): What sort of fault a written page has: ``too_short``,
+            ``too_long``, ``labels`` or ``page_id``. Empty for a plan's faults.
     """
 
     page: str
     message: str
     fatal: bool = True
+    kind: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,19 +298,20 @@ def page_problems(
     Returns:
         list[PageProblem]: What is wrong with it.
     """
-    out: list[str] = []
+    out: list[tuple[str, str]] = []
     count = len(written.body.split())
     ceiling = round(page.words * LONGEST_SHARE)
     if longest is not None:
         ceiling = min(ceiling, longest) if ceiling else longest
     if page.words and count < page.words * SHORTEST_SHARE:
-        out.append(f"runs {count} words and should be about {page.words}")
+        out.append(("too_short", f"runs {count} words and should be {page.words}"))
     elif ceiling and count > ceiling:
-        out.append(f"runs {count} words and must stay under {ceiling}")
+        out.append(("too_long", f"runs {count} words and must stay under {ceiling}"))
     if page.ending is None:
-        out += _label_problems(written.options, len(page.options))
+        found = _label_problems(written.options, len(page.options))
+        out += [("labels", message) for message in found]
     if _PAGE_ID_RE.search(written.body) or any(
         _PAGE_ID_RE.search(label) for label in written.options
     ):
-        out.append("mentions a page id, which the reader must never see")
-    return [PageProblem(page.page_id, message) for message in out]
+        out.append(("page_id", "mentions a page id, which the reader must never see"))
+    return [PageProblem(page.page_id, message, kind=kind) for kind, message in out]

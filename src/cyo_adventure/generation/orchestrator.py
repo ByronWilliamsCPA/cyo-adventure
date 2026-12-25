@@ -35,7 +35,11 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Literal, cast
 
-from cyo_adventure.core.exceptions import ConfigurationError, ValidationError
+from cyo_adventure.core.exceptions import (
+    ConfigurationError,
+    ProviderError,
+    ValidationError,
+)
 from cyo_adventure.generation.chunking import (
     UnpartitionableSkeletonError,
     batch_request,
@@ -726,7 +730,16 @@ async def _repair_reading_level(
     """
     if current_doc is None or gate_result.blocked or ctx.max_passes <= 0:
         return current_doc, gate_result, None
-    result = await run_reading_level_loop(current_doc, gate_result, ctx)
+    # #CRITICAL: external-resources: the book is written and has passed the gate, and
+    # it is only saved after this returns. A backend that fails here costs an
+    # easier read, never the book.
+    # #VERIFY: tests/unit/test_reading_level_loop.py::
+    # test_a_backend_failure_while_leveling_keeps_the_book.
+    try:
+        result = await run_reading_level_loop(current_doc, gate_result, ctx)
+    except ProviderError:
+        ctx.stage_log.append("reading_level:unavailable")
+        return current_doc, gate_result, None
     return result.doc, result.gate, result
 
 

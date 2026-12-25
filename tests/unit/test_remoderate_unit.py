@@ -698,7 +698,29 @@ async def test_generated_provenance_passes_provider_and_model_through(
         "model_override": "m-1",
         "lane": "family",
     }
+    screened = remoderate_api.run_moderation_pipeline.await_args.kwargs
+    assert screened["written_by"] == "openrouter"
     assert view.status == "published"
+
+
+@pytest.mark.parametrize(
+    ("label", "model", "expected"),
+    [
+        ("anthropic:m-1", "m-1", ("anthropic", "m-1")),
+        ("openrouter:vendor/m:free", "vendor/m:free", ("openrouter", "vendor/m:free")),
+        ("modal:m-2", "m-2", ("modal", "m-2")),
+        ("fallback[openrouter:m-1, modal:m-2]", "m-2", (None, None)),
+        ("import", None, (None, None)),
+        (None, None, (None, None)),
+    ],
+)
+async def test_a_version_the_worker_made_is_replayed_on_its_own_backend(
+    label: str | None, model: str | None, expected: tuple[str | None, str | None]
+) -> None:
+    """The worker stores a provider's label, which no builder accepts as a name."""
+    row = _version_row(copy.deepcopy(_PASSING_REPORT), provider=label, model=model)
+
+    assert remoderate_api._recorded_backend(row) == expected
 
 
 async def test_event_actor_role_is_admin(

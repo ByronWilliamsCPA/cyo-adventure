@@ -489,8 +489,9 @@ def build_check_prompt(
     scope = "Check every page of this book."
     if only:
         scope = (
-            "This book has been checked and mended once. Read all of it for context, "
-            f"and report only on these pages: {', '.join(only)}."
+            "This book has been checked and mended. Read all of it for context, and "
+            f"report only on these pages: {', '.join(only)}. A fault on one of them "
+            "can still need its mend on any page."
         )
     return _render(
         "route_map_check.md",

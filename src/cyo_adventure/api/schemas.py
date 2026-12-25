@@ -1260,7 +1260,7 @@ class AuthoringPlanRequest(BaseModel):
     builders; the DB provenance column is String(120), so the length is capped
     to match.
 
-    ``method='route_map'`` (ADR-030) plans a new story on a skeleton's bare
+    ``method='route_map'`` (ADR-033) plans a new story on a skeleton's bare
     layout. There ``provider``/``model`` plan and check the book,
     ``prose_provider``/``prose_model`` optionally name a second allowlisted pair
     that writes its pages, and ``skeleton_slug`` picks the layout.
@@ -2106,22 +2106,29 @@ class RouteSlipView(BaseModel):
         problem: What is wrong, in the checking editor's words.
         quote: The words at fault, or an empty string.
         confuses_reader: Whether a child would stop and wonder.
+        change_node_id: The page to change. Often an earlier one: an option that
+            promises too much is put right where it is offered. Editing either
+            page takes the slip off the list.
+        suggestion: The smallest change the editor could see, or an empty string.
     """
 
     node_id: str
     problem: str
     quote: str = ""
     confuses_reader: bool = True
+    change_node_id: str = ""
+    suggestion: str = ""
 
 
 class RouteCheckView(BaseModel):
-    """What the route check of a route-map book concluded (ADR-030).
+    """What the route check of a route-map book concluded (ADR-033).
 
     Attributes:
         result: ``clean`` and ``mended`` mean nothing is known to be wrong;
-            ``slips_left`` lists what is; ``not_confirmed`` means pages were
-            mended and never read again; ``not_run`` means nobody has followed
-            this book's routes yet.
+            ``slips_left`` lists what is; ``not_confirmed`` means the
+            routes were followed but the result cannot be relied on, because pages
+            were rewritten and never read again or part of the answer could not be
+            read; ``not_run`` means nobody has followed this book's routes yet.
         slips: What is still believed to be wrong.
     """
 

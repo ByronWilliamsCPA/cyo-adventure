@@ -17,14 +17,23 @@ Report a slip when, for at least one route into the page:
 - `option_mismatch`: an option offers something its page never showed, or leads somewhere that does not match
   its words.
 
+A route that loops back is a real route. Report one fault once, under the kind that fits best and on the page
+where a reader would notice it; two different faults on one page are two slips.
+
 Quote the exact words at fault. Name one route that breaks. Set `confuses_reader` to true if a child would stop
-and wonder, false if they would read straight past it. Do not report anything you cannot point to in the text,
-and do not report a page only because it could be better.
+and wonder, false if they would read straight past it, and report both sorts. Do not report anything you cannot
+point to in the text, and do not report a page only because it could be better.
+
+For each slip, `fix` gives the smallest change of wording that would mend it, and `mend_page` names the one page
+to change. That is the page at fault, unless the trouble starts on an earlier page of the route: when an option
+promises something the next page cannot show for every reader, change the option. If options on several pages
+would each have to change, name the page at fault and give wording that suits them all. The map cannot change, so
+never suggest that an option lead somewhere else, and never suggest a new page.
 
 Respond with valid JSON only, with no text around it and no markdown fence:
 
 {"slips": [{"page": "P14", "kind": "unknown_fact", "route": "P01 > P03 > P14", "quote": "...",
-            "why": "one sentence", "fix": "the smallest change that would mend it", "confuses_reader": true}]}
+            "why": "one sentence", "fix": "...", "mend_page": "P14", "confuses_reader": true}]}
 
 If there is nothing to report, answer {"slips": []}.
 <!-- @user -->

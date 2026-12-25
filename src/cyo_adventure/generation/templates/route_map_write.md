@@ -13,16 +13,19 @@ every page you are asked for.
 - `already_met` can be named straight away. Anybody in `introduce` is new to at least some readers: say who
   they are in a few words the first time they appear on the page. Never use the name of anybody who is in
   neither list.
+- Keep the place as every arriving reader left it. If some come in from outside and some were already inside,
+  begin somewhere that suits both.
 - Before a page ends, let the reader see what its options are about. Do not list the options in the prose.
-- A page marked `reader_can_return` may be read twice. Write nothing on it that can only happen once.
+- A page marked `reader_can_return` can be read twice. Write nothing on it that can only happen once.
 - Use dialogue whenever people are together, and give speakers different ways of talking.
-- Vary sentence length. Break a page of more than about 70 words into paragraphs.
+- Vary sentence length: never three clipped statements in a row, unless that is the joke. Never explain a joke,
+  a feeling or a choice. Break a page of more than about 70 words into paragraphs.
 - An ending finishes the story. It says what happened and stops on something seen, done or said. It asks no
   question and gives no lesson.
-- You may sharpen an option label, but it must still name the same act, start with a verb and stay under 12
+- You can sharpen an option label, but it must still name the same act, start with a verb and stay under 12
   words.
 - Write every number as a word. Give no street address, no phone number and no email address.
-- No stock similes, no breath somebody did not know they were holding, no em-dash character, no page ids in
+- No stock similes, no breath somebody did not know they were holding, no U+2014 character, no page ids in
   the prose.
 
 Respond with valid JSON only, with no text around it and no markdown fence. Use \n\n between paragraphs:

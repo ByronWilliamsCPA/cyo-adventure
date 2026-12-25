@@ -502,3 +502,44 @@ def test_metering_does_not_invent_a_resolution_for_a_plain_provider(
     metered = MeteredProvider(_NamedProvider(), ledger=UsageLedger())
 
     assert _generator_seen_by_review_builder(monkeypatch, metered) == ["modal"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("written_by", "independent"),
+    [
+        ("fallback[openrouter:vendor/reviewer,openrouter:vendor/other]", False),
+        ("openrouter:vendor/reviewer", False),
+        ("modal:vendor/reviewer", True),
+        (None, True),
+    ],
+)
+def test_a_stored_book_is_judged_against_the_backend_that_wrote_it(
+    written_by: str | None, independent: bool
+) -> None:
+    """The provider beside a rescreened book may never have seen it.
+
+    A book a cascade wrote is screened again next to the configured default. Judged
+    on that stand-in alone, the model that wrote the book reviews it and is recorded
+    as somebody else.
+    """
+    from cyo_adventure.core.config import Settings
+    from cyo_adventure.moderation.pipeline import _build_guarded_review
+
+    review_settings = Settings(
+        review_provider="openrouter",
+        review_openrouter_model="vendor/reviewer",
+        openrouter_api_key="k",
+        openai_api_key="k",
+    )
+
+    _provider, judged = _build_guarded_review(
+        review_settings,
+        generator_provider="modal",
+        generator_model="vendor/reviewer",
+        pii=PiiContext(child_names=frozenset({_REAL_CHILD})),
+        generation_provider=_NamedProvider(),
+        written_by=written_by,
+    )
+
+    assert judged is independent

@@ -250,6 +250,15 @@ def write_pages(prompt: str) -> str:
     )
 
 
+def write_hard_pages(prompt: str, _nth: int = 0) -> str:
+    """Write the pages asked for in sentences far too long for the reader."""
+    pages = json.loads(write_pages(prompt))
+    for page in pages.values():
+        body = re.sub(r'["]', "", page["body"])
+        page["body"] = re.sub(r"[.?!] (?=\w)", " and ", body)
+    return json.dumps(pages)
+
+
 def pages_to_mend(prompt: str) -> dict[str, Any]:
     """Read the pages out of a mending prompt."""
     return json.loads(_block(prompt, "Pages to mend"))

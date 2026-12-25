@@ -200,7 +200,7 @@ class TestPageProblems:
         assert self._problems(prose(40)) == []
 
     def test_a_summary_and_an_overlong_page_are_both_reported(self) -> None:
-        assert "should be about 40" in self._problems("You go home.")[0]
+        assert "should be 40" in self._problems("You go home.")[0]
         assert "must stay under 60" in self._problems(prose(75))[0]
 
     def test_without_a_band_limit_the_page_length_still_has_one(self) -> None:

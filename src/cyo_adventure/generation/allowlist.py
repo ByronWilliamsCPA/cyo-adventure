@@ -114,8 +114,8 @@ class AllowlistSeed:
 # test_no_enabled_seed_row_names_a_provider_the_family_lane_forbids.
 DEFAULT_ALLOWLIST: tuple[AllowlistSeed, ...] = (
     # The direct-Anthropic rows families may use, since the owner amended D1 on
-    # 2026-12-25 (`UW-C346`): this leg now bills a pay-as-you-go API key rather
-    # than the personal subscription the original exclusion was about.
+    # 2026-12-25 (`UW-C346`): this leg bills an API key with its own credits
+    # rather than the personal subscription the original exclusion was about.
     AllowlistSeed("anthropic", "claude-opus-5-6", "Claude Opus 5.6 (direct)"),
     AllowlistSeed("anthropic", "claude-sonnet-5-6", "Claude Sonnet 5.6 (direct)"),
     AllowlistSeed("anthropic", "claude-haiku-5-5", "Claude Haiku 5.5 (direct)"),

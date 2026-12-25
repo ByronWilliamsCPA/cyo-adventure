@@ -73,12 +73,13 @@ _SEVERITY_RANK: dict[FindingSeverity | None, int] = {
     None: 0,
 }
 
-# Design doc 2.7 option (a): only these two rule ids are ever surfaced; every
+# Design doc 2.7 option (a): only these rule ids are ever surfaced; every
 # other validator rule id (topology, safety, band-profile, etc.) already gates
 # through the deterministic validator/moderation pipeline before generation
 # reaches review, so projecting it here too would be a duplicate, confusing
-# signal.
-_VALIDATOR_RULE_IDS = frozenset({"RL-13", "PL-19"})
+# signal. RM-2 is a page of a route-map book that is still too short, too long or
+# carrying a page number after its mend (ADR-033); nothing else reports it.
+_VALIDATOR_RULE_IDS = frozenset({"RL-13", "PL-19", "RM-2"})
 
 
 # #ASSUME: data-integrity: a story that was NEVER screened (moderation_report
@@ -629,14 +630,16 @@ def _route_check(report: dict[str, object]) -> RouteCheckView | None:
         if not isinstance(entry, dict):
             continue
         slip = cast("dict[str, object]", entry)
-        page, why, quote = slip.get("page"), slip.get("why"), slip.get("quote")
-        if isinstance(page, str) and isinstance(why, str):
+        text = {key: value for key, value in slip.items() if isinstance(value, str)}
+        if "page" in text and "why" in text:
             slips.append(
                 RouteSlipView(
-                    node_id=page,
-                    problem=why,
-                    quote=quote if isinstance(quote, str) else "",
+                    node_id=text["page"],
+                    problem=text["why"] or text.get("fix", ""),
+                    quote=text.get("quote", ""),
                     confuses_reader=slip.get("confuses_reader") is not False,
+                    change_node_id=text.get("mend_page") or text["page"],
+                    suggestion=text.get("fix", ""),
                 )
             )
     try:
@@ -732,12 +735,12 @@ def _rank_and_split(
 def _validator_findings(
     validation_report: dict[str, object] | None,
 ) -> list[ValidatorFindingView]:
-    """Project RL-13/PL-19 findings from the stored validation report.
+    """Project RL-13, PL-19 and RM-2 findings from the stored validation report.
 
     Read-only (design doc 2.7 option (a)): this never re-runs the validator,
     it only reads ``validator/report.py::ValidationReport.to_dict()``'s
     already-persisted shape (``{"ok": bool, "findings": [...]}}``). A missing
-    report, a malformed entry, or any rule id outside the two-item allowlist
+    report, a malformed entry, or any rule id outside that short allowlist
     degrades to omission rather than raising: unlike moderation source/verdict,
     an unrecognized validator rule id is not a corrupt-at-rest signal worth
     failing the whole review surface over, since ``validation_report`` is a
@@ -749,7 +752,7 @@ def _validator_findings(
     raw = validation_report.get("findings")
     if not isinstance(raw, list):
         # Degrading to [] is deliberate (see docstring), but a silent degrade
-        # is indistinguishable from "this story genuinely has no RL-13/PL-19
+        # is indistinguishable from "this story genuinely has no such
         # findings". A future change to ValidationReport.to_dict() would zero
         # out validator visibility for every book with no operational signal,
         # so leave a breadcrumb without changing the non-raising contract.

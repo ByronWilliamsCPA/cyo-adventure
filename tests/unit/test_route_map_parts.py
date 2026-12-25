@@ -148,18 +148,99 @@ class TestSlips:
             }
         )
 
-        slips = parse_slips(raw, ROUTE_MAP)
+        reading = parse_slips(raw, ROUTE_MAP)
 
-        assert slips is not None
-        assert [s.page for s in slips] == ["P04"]
+        assert reading is not None
+        assert [(s.page, s.kind) for s in reading.slips] == [
+            ("P04", "unknown_fact"),
+            ("P04", "contradiction"),
+        ]
+
+    def test_parse_slips_counts_the_faults_it_cannot_read(self) -> None:
+        """One readable fault does not make the others go away."""
+        raw = json.dumps({"slips": [slip("P02"), slip("the last page"), "P04 is odd"]})
+
+        reading = parse_slips(raw, ROUTE_MAP)
+
+        assert reading is not None
+        assert [s.page for s in reading.slips] == ["P02"]
+        assert reading.unread == 2
+
+    @pytest.mark.parametrize("page", ["P4", "p04", "Page 4", "page #4", 4, " 4 "])
+    def test_parse_slips_reads_a_page_however_it_is_written(self, page: object) -> None:
+        entry = {**slip("P04", route="page 1 > p2 > P4"), "page": page}
+        raw = json.dumps({"slips": [entry]})
+
+        reading = parse_slips(raw, ROUTE_MAP)
+
+        assert reading is not None
+        assert [(s.page, s.mend_page) for s in reading.slips] == [("P04", "P04")]
+        assert reading.unread == 0
+
+    def test_parse_slips_reads_an_untidy_editor(self) -> None:
+        """A slip told loosely is still a slip."""
+        entry = slip(
+            "P04, the dock",
+            kind="Unknown Fact",
+            route=["P01", "P02"],
+            quote=None,
+            why="long " * 400,
+            confuses_reader="no",
+        )
+
+        reading = parse_slips(json.dumps({"slips": [entry]}), ROUTE_MAP)
+
+        assert reading is not None
+        found = reading.slips[0]
+        assert (found.page, found.kind, found.route) == (
+            "P04",
+            "unknown_fact",
+            "P01 > P02",
+        )
+        assert (found.quote, found.confuses_reader) == ("", False)
+        assert len(found.why) <= 600
+
+    @pytest.mark.parametrize("entry", ["Otis is new here", {"page": 4}, slip("")])
+    def test_parse_slips_an_answer_of_nothing_readable_is_not_a_clean_book(
+        self, entry: object
+    ) -> None:
+        assert parse_slips(json.dumps({"slips": [entry]}), ROUTE_MAP) is None
 
     def test_parse_slips_a_page_nobody_asked_about_is_ignored(self) -> None:
         raw = json.dumps({"slips": [slip("P04"), slip("P02")]})
 
-        slips = parse_slips(raw, ROUTE_MAP, ["P02"])
+        reading = parse_slips(raw, ROUTE_MAP, ["P02"])
 
-        assert slips is not None
-        assert [s.page for s in slips] == ["P02"]
+        assert reading is not None
+        assert [s.page for s in reading.slips] == ["P02"]
+
+    @pytest.mark.parametrize(
+        ("named", "mended"),
+        [
+            ("P02", "P02"),
+            ("P04", "P04"),
+            ("", "P04"),
+            ("P44", "P04"),
+            ("P05", "P04"),
+            ("the option on P02", "P02"),
+            ("the last page", "P04"),
+        ],
+    )
+    def test_parse_slips_a_mend_goes_only_to_a_page_that_leads_there(
+        self, named: str, mended: str
+    ) -> None:
+        raw = json.dumps({"slips": [slip("P04", mend_page=named)]})
+
+        reading = parse_slips(raw, ROUTE_MAP)
+
+        assert reading is not None
+        assert [(s.page, s.mend_page) for s in reading.slips] == [("P04", mended)]
+
+    def test_as_fault_for_an_earlier_page_says_where_the_trouble_shows(self) -> None:
+        fault = Slip.model_validate(slip("P04", mend_page="P02")).as_fault()
+
+        assert fault.startswith("The trouble shows on P04. This reader never met")
+        assert 'The words on P04: "says Otis".' in fault
 
     @pytest.mark.parametrize("raw", ["", "All good!", "[]", "{}", '{"slips": 0}'])
     def test_parse_slips_an_unreadable_answer_is_not_a_clean_book(

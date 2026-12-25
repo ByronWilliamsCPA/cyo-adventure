@@ -9,6 +9,7 @@ from cyo_adventure.core.exceptions import ConfigurationError
 from cyo_adventure.moderation.review_provider import (
     build_cover_review_provider,
     build_review_provider,
+    is_independent,
 )
 
 pytestmark = pytest.mark.unit
@@ -112,3 +113,45 @@ def test_openrouter_cover_review_same_model_as_generator_is_not_independent() ->
     )
     _provider, independent = build_cover_review_provider(settings)
     assert independent is False
+
+
+def _live(model: str = "vendor/reviewer") -> Settings:
+    return Settings(
+        review_provider="openrouter",
+        review_openrouter_model=model,
+        openrouter_api_key="k",
+        openai_api_key="k",
+    )
+
+
+@pytest.mark.parametrize(
+    ("label", "independent"),
+    [
+        ("openrouter", False),
+        ("openrouter:vendor/reviewer", False),
+        ("fallback[openrouter:vendor/first, openrouter:vendor/reviewer]", False),
+        ("fallback[openrouter:vendor/first, modal:vendor/reviewer]", True),
+        ("modal:vendor/reviewer", True),
+        ("import", True),
+    ],
+)
+def test_a_label_is_compared_by_its_backend(label: str, independent: bool) -> None:
+    """The label a provider gives itself equals no backend's name as it stands."""
+    _provider, judged = build_review_provider(
+        _live(), generator_provider=label, generator_model="vendor/reviewer"
+    )
+
+    assert judged is independent
+
+
+@pytest.mark.parametrize("label", [None, "", "fallback[openrouter:vendor/first]"])
+def test_an_unknown_backend_is_judged_on_the_model(label: str | None) -> None:
+    """Not knowing who wrote a book is no ground for calling its reviewer another."""
+    same = is_independent(
+        _live(), generator_provider=label, generator_model="vendor/reviewer"
+    )
+    other = is_independent(
+        _live(), generator_provider=label, generator_model="vendor/writer"
+    )
+
+    assert (same, other) == (False, True)

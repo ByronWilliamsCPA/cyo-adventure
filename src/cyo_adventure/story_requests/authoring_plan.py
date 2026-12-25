@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import random
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -37,6 +38,7 @@ from cyo_adventure.generation.authoring_metadata import (
     VARIATION_AXIS_KEY,
     SkeletonAuthoringMetadata,
 )
+from cyo_adventure.generation.provider import models_that_may_answer
 from cyo_adventure.generation.route_map.catalog import (
     layout_blocker,
     least_used,
@@ -52,6 +54,7 @@ from cyo_adventure.generation.skeleton_match import (
     theme_overlap_for_candidates,
 )
 from cyo_adventure.generation.variation import select_axis
+from cyo_adventure.moderation.review_provider import resolve_review_settings
 from cyo_adventure.utils.logging import get_logger
 
 if TYPE_CHECKING:
@@ -594,6 +597,66 @@ async def _resolve_skeleton_fill(
     return selection.slug, band, skeleton_alternatives, warnings, differentiation
 
 
+def _model_key(model: str) -> str:
+    """Reduce a model id to what is the same for it on every backend.
+
+    Args:
+        model: The id, such as ``vendor/name-4.6:free`` or ``name-4-6-20260101``.
+
+    Returns:
+        str: The bare name, without vendor, variant, or release date.
+    """
+    name = model.rpartition("/")[2].partition(":")[0].casefold().replace(".", "-")
+    return re.sub(r"-20\d{6}$", "", name)
+
+
+def _refuse_the_reviewer_as_author(plan: AuthoringPlanRequest) -> None:
+    """Refuse a route_map plan whose reviewer may also plan or write the book.
+
+    Args:
+        plan: The admin's authoring-plan choice.
+
+    Raises:
+        ValidationError: If the reviewing model is named for a stage, or stands
+            behind the one that is (-> 422).
+    """
+    # #CRITICAL: security: a review by a model that planned or wrote the book does
+    # not count, and a book without one that counts cannot be approved. Titles and
+    # some option labels are the planner's own words, so both stages are compared,
+    # and here rather than after the book has been paid for. A model is the same one
+    # whichever key it is reached with, and the backend's own fallback models may
+    # answer in place of the one that was picked.
+    # #VERIFY: tests/unit/test_authoring_plan.py::
+    # test_route_map_refuses_the_reviewing_model_as_planner_or_writer and
+    # ::test_route_map_refuses_a_reviewer_that_may_stand_in_for_an_author.
+    review = resolve_review_settings(settings, plan.review_stage2_model)
+    if review.review_provider != "openrouter":
+        return
+    reviewer = review.review_openrouter_model
+    stages = (
+        ("model", plan.provider, plan.model),
+        ("prose_model", plan.prose_provider, plan.prose_model),
+    )
+    for blamed, provider, model in stages:
+        if provider is None or model is None:
+            continue
+        named, *behind = models_that_may_answer(settings, provider, model)
+        if _model_key(named) == _model_key(reviewer):
+            msg = (
+                f"'{reviewer}' reviews this book, so it cannot also plan or write "
+                "it: choose another model"
+            )
+        elif _model_key(reviewer) in {_model_key(other) for other in behind}:
+            msg = (
+                f"'{reviewer}' reviews this book, and it also stands in for "
+                f"'{model}' when that one does not answer: choose another reviewing "
+                "model"
+            )
+        else:
+            continue
+        raise ValidationError(msg, field=blamed, value=reviewer)
+
+
 async def _resolve_route_map(
     session: AsyncSession,
     plan: AuthoringPlanRequest,
@@ -602,7 +665,7 @@ async def _resolve_route_map(
     *,
     band: str,
 ) -> tuple[SkeletonAuthoringMetadata, list[str], list[str]]:
-    """Choose the layout and the writing model of a route_map plan (ADR-030).
+    """Choose the layout and the writing model of a route_map plan (ADR-033).
 
     Args:
         session: The request session (caller owns the transaction).
@@ -612,14 +675,14 @@ async def _resolve_route_map(
         band: The concept's already-resolved age band.
 
     Returns:
-        A ``(metadata, layouts, warnings)`` tuple: what the job stores beside
-        ``provider``/``model``, every usable layout of the request's cell, and
-        non-blocking warnings.
+        tuple[SkeletonAuthoringMetadata, list[str], list[str]]: What the job stores
+        beside ``provider``/``model``, every usable layout of the request's cell,
+        and non-blocking warnings.
 
     Raises:
         ValidationError: If the writing model is not allowlisted, a named layout
-            does not exist or cannot be used, or the cell has no usable layout
-            (-> 422).
+            does not exist or cannot be used, the cell has no usable layout, or
+            the reviewing model would also plan or write the book (-> 422).
     """
     # #CRITICAL: security: the writing pair is a second model the job will call
     # with a family's request in the prompt, so it passes the same allowlist and
@@ -630,6 +693,7 @@ async def _resolve_route_map(
         await _require_allowlisted(
             session, plan.prose_provider, plan.prose_model, field="prose_model"
         )
+    _refuse_the_reviewer_as_author(plan)
     length, style = _length_of(concept, band), _style_of(concept)
     warnings: list[str] = []
     if _length_defaulted(concept):

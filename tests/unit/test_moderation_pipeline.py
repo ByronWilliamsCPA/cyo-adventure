@@ -789,6 +789,83 @@ async def test_soft_flag_triggers_repair_then_submits(
 
 
 @pytest.mark.unit
+async def test_an_adopted_repair_takes_back_a_clean_route_check(
+    mock_session: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    review_seam: Callable[[MockProvider], dict[str, object]],
+) -> None:
+    """Nobody has followed the routes of the text a repair wrote."""
+    story, version = _story(), _version()
+    version.validation_report = {
+        "ok": True,
+        "findings": [],
+        "route_map": {"map": "m", "check": "clean", "slips_left": []},
+    }
+    _load(mock_session, story, version)
+    review_seam(_verdict_review_provider(safety_flags_first_pass=True))
+    revised_blob: dict[str, object] = {**_BLOB, "title": "The Forest Path (revised)"}
+    monkeypatch.setattr("cyo_adventure.publishing.service.submit", AsyncMock())
+
+    await pipeline_mod.run_moderation_pipeline(
+        session=mock_session,
+        story_id="s1",
+        version=1,
+        settings=_settings(),
+        generation_provider=MockProvider(responses=[json.dumps(revised_blob)]),
+        pii=_pii(),
+    )
+
+    assert version.blob["title"] == "The Forest Path (revised)"
+    assert version.validation_report["route_map"] == {
+        "map": "m",
+        "check": "not_confirmed",
+        "slips_left": [],
+    }
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("repairer", "independent"),
+    [("vendor/reviewer", False), ("vendor/other", True)],
+)
+async def test_a_repair_by_the_reviewing_model_is_not_independently_reviewed(
+    mock_session: AsyncMock,
+    monkeypatch: pytest.MonkeyPatch,
+    review_seam: Callable[[MockProvider], dict[str, object]],
+    repairer: str,
+    independent: bool,
+) -> None:
+    """Whoever made the repair wrote part of what is being reviewed."""
+    story, version = _story(), _version()
+    _load(mock_session, story, version)
+    review_seam(_verdict_review_provider(safety_flags_first_pass=True))
+    revised_blob: dict[str, object] = {**_BLOB, "title": "The Forest Path (revised)"}
+    monkeypatch.setattr("cyo_adventure.publishing.service.submit", AsyncMock())
+    repairing = MockProvider(responses=[json.dumps(revised_blob)])
+    monkeypatch.setattr(MockProvider, "name", f"openrouter:{repairer}", raising=False)
+    monkeypatch.setattr(MockProvider, "model", repairer, raising=False)
+
+    await pipeline_mod.run_moderation_pipeline(
+        session=mock_session,
+        story_id="s1",
+        version=1,
+        settings=_settings().model_copy(
+            update={
+                "review_provider": "openrouter",
+                "review_openrouter_model": "vendor/reviewer",
+            }
+        ),
+        generation_provider=repairing,
+        pii=_pii(),
+    )
+
+    assert version.blob["title"] == "The Forest Path (revised)"
+    assert version.moderation_report["summary"]["repaired"] is True
+    stored = version.moderation_report["summary"]["reviewer_independent"]
+    assert stored is independent
+
+
+@pytest.mark.unit
 async def test_mock_review_stamp_survives_adopted_repair(
     mock_session: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,

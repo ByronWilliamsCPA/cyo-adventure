@@ -74,10 +74,11 @@ describe('PrivacyPage', () => {
     renderPage()
     expect(screen.getByText(/not used to train models/i)).toBeInTheDocument()
     expect(
-      screen.getByText(/an administrator sends story writing straight to the company/i)
+      screen.getByText(/some story writing goes straight to another company that runs/i)
     ).toBeInTheDocument()
-    // Since 2026-12-25 a family's own book can go that way, so the page also
-    // says what the second way means for what is kept.
+    // Since 2026-12-25 a family's own book can go that way by choice, and it
+    // always could when the route was down, so the page also says what that
+    // means for what is kept.
     expect(screen.getByText(/may keep what it receives for a limited time/i)).toBeInTheDocument()
   })
 

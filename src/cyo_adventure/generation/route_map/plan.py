@@ -250,13 +250,14 @@ def parse_json_object(raw: str) -> dict[str, object] | None:
     """
     fenced = _FENCE_RE.match(raw)
     text = fenced.group(1) if fenced else raw
-    # #CRITICAL: data integrity: `raw` is untrusted model output, and a deeply
-    # nested payload raises RecursionError rather than JSONDecodeError.
+    # #CRITICAL: data integrity: `raw` is untrusted model output. A deeply nested
+    # payload raises RecursionError, and a number of thousands of digits a plain
+    # ValueError, which JSONDecodeError is a kind of.
     # #VERIFY: tests/unit/test_route_map_plan.py::
     # test_parse_json_object_deeply_nested_input_returns_none.
     try:
         parsed: object = json.loads(text)  # pyright: ignore[reportAny]
-    except (json.JSONDecodeError, RecursionError):
+    except (ValueError, RecursionError):
         return None
     if not isinstance(parsed, dict):
         return None

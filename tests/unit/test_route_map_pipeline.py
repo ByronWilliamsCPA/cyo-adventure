@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -30,6 +32,7 @@ from cyo_adventure.validator.report import (
 from tests.unit.route_map_fakes import (
     ScriptedAuthor,
     map_rows,
+    mend_pages,
     pages_to_mend,
     prose,
     request_brief,
@@ -37,6 +40,7 @@ from tests.unit.route_map_fakes import (
     slip,
     small_skeleton,
     story_plan,
+    write_hard_pages,
     write_pages,
 )
 
@@ -157,13 +161,48 @@ class TestABookThatGoesWell:
         assert outcome.status == "passed"
         assert author.count("write") > 3
 
-    async def test_the_reading_level_stage_runs_when_it_is_on(self) -> None:
-        author = ScriptedAuthor()
+    async def test_pages_that_read_too_hard_are_simplified(self) -> None:
+        author = ScriptedAuthor(write=write_hard_pages)
 
         outcome, _ = await _run(author, limits=RouteMapLimits(reading_level_passes=1))
 
         assert author.count("reading_level") > 0
         assert "reading_level" in outcome.report
+
+    @pytest.mark.parametrize("name", ["Emma", "Otis"])
+    async def test_the_reading_level_report_describes_the_book_that_was_kept(
+        self, name: str
+    ) -> None:
+        """A page the loop simplified may still be turned down afterwards."""
+
+        def level(prompt: str, _nth: int) -> str:
+            ids = set(re.findall(r"\bP\d\d\b", prompt))
+            return json.dumps({page: f"{name} nods. " + prose(60) for page in ids})
+
+        author = ScriptedAuthor(write=write_hard_pages, reading_level=level)
+
+        outcome, _ = await _run(author, limits=RouteMapLimits(reading_level_passes=1))
+
+        report: Any = outcome.report["reading_level"]
+        kept = "Otis nods." in json.dumps(outcome.storybook)
+        assert author.count("reading_level") > 0
+        assert "Emma" not in json.dumps(outcome.storybook)
+        assert kept is (name == "Otis")
+        assert (report["nodes_revised"] > 0) is kept
+        assert (report["after"]["grade"] < report["before"]["grade"]) is kept
+        assert report["degraded"] is not kept
+
+    async def test_pages_that_read_too_easily_are_measured_and_left_alone(
+        self,
+    ) -> None:
+        """Making a finished page harder pads it."""
+        author = ScriptedAuthor()
+
+        outcome, _ = await _run(author, limits=RouteMapLimits(reading_level_passes=1))
+
+        level: Any = outcome.report["reading_level"]
+        assert level["before"]["in_band"] < 1
+        assert author.count("reading_level") == 0
 
 
 class TestPlansThatNeedWork:
@@ -216,6 +255,25 @@ class TestPlansThatNeedWork:
         assert outcome.status == "passed"
         assert (author.count("plan"), author.count("plan_repair")) == (1, 1)
 
+    async def test_a_repair_that_breaks_the_plan_is_not_taken(self) -> None:
+        """The plan was good enough to write from before it was "repaired"."""
+
+        def plan(prompt: str, _nth: int) -> str:
+            raw = story_plan(map_rows(prompt))
+            raw["pages"]["P02"]["needs"] = ["F9"]
+            return json.dumps(raw)
+
+        def repair(prompt: str, _nth: int) -> str:
+            page = story_plan(map_rows(prompt))["pages"]["P01"]
+            return json.dumps({"pages": {"P01": {**page, "options": []}}})
+
+        author = ScriptedAuthor(plan=plan, plan_repair=repair)
+
+        outcome, _ = await _run(author)
+
+        assert outcome.status == "passed"
+        assert author.count("plan") == 1
+
     async def test_a_fault_that_needs_no_model_is_worth_one_request_only(
         self,
     ) -> None:
@@ -254,6 +312,14 @@ class TestPlansThatNeedWork:
 
         assert outcome.status == "failed"
         assert (author.count("plan"), author.count("plan_repair")) == (2, 4)
+
+
+def _pages_asked_for(prompt: str) -> str:
+    """Return the JSON of the pages a writing prompt asks for."""
+    block = prompt.split("## Pages to write\n", 1)[1]
+    return block.split("<<<UNTRUSTED_USER_INPUT\n", 1)[1].split(
+        "\n>>>END_UNTRUSTED_USER_INPUT", 1
+    )[0]
 
 
 class TestPagesThatNeedWork:
@@ -322,6 +388,58 @@ class TestPagesThatNeedWork:
         assert set(pages_to_mend(author.calls[2][1])) == {"P02"}
         assert _bodies(outcome)["P02"].startswith("You nod.")
 
+    async def test_a_batch_that_fails_is_asked_for_again_and_costs_no_other(
+        self,
+    ) -> None:
+        def write(prompt: str, nth: int) -> str:
+            if nth == 1:
+                msg = "backend is down"
+                raise ProviderError(msg)
+            return write_pages(prompt)
+
+        author = ScriptedAuthor(write=write)
+        limits = RouteMapLimits(reading_level_passes=0, batch_words=1_000)
+
+        outcome, _ = await _run(author, limits=limits)
+
+        assert outcome.status == "passed"
+        assert "write:1_batches_unavailable" in outcome.stage_log
+        asked = [prompt for stage, prompt in author.calls if stage == "write"]
+        again = set(json.loads(_pages_asked_for(asked[-1])))
+        first = set(json.loads(_pages_asked_for(asked[0])))
+        assert not again & first
+
+    async def test_a_backend_that_is_down_is_not_asked_for_a_book_twice(self) -> None:
+        def write(_prompt: str, _nth: int) -> str:
+            msg = "backend is down"
+            raise ProviderError(msg)
+
+        author = ScriptedAuthor(write=write)
+        job = _job(author)
+
+        with pytest.raises(ProviderError):
+            await write_route_map_story(job)
+
+        assert author.count("write") == 1
+
+    async def test_a_page_that_stays_a_stub_is_shown_to_a_person(self) -> None:
+        """The rest of the book is full length, so the word count hides it."""
+
+        def write(prompt: str, _nth: int) -> str:
+            pages = json.loads(write_pages(prompt))
+            pages["P02"]["body"] = "You go on."
+            return json.dumps(pages)
+
+        author = ScriptedAuthor(write=write, mend=lambda _p, _n: "{}")
+
+        outcome, _ = await _run(author)
+
+        findings: Any = outcome.report["findings"]
+        noted = [f for f in findings if f["rule_id"] == "RM-2"]
+        assert (outcome.status, outcome.clean_downgrade) == ("needs_review", True)
+        assert [f["node_id"] for f in noted] == ["P02"]
+        assert "runs 3 words" in noted[0]["message"]
+
     async def test_a_book_that_stays_thin_goes_to_a_person(self) -> None:
         def write(prompt: str, _nth: int) -> str:
             pages = json.loads(write_pages(prompt))
@@ -356,6 +474,97 @@ class TestTheRouteCheck:
         assert _bodies(outcome)["P02"].startswith("You nod.")
         assert [s for s, _ in author.calls[2:]] == ["check", "mend", "check"]
         assert "report only on these pages: P02" in author.calls[-1][1]
+
+    async def test_a_slip_can_be_mended_on_an_earlier_page(self) -> None:
+        """An option that promises too much is put right where it is offered."""
+
+        def check(_prompt: str, nth: int) -> str:
+            found = [slip("P04", mend_page="P01")] if nth == 0 else []
+            return json.dumps({"slips": found})
+
+        author = ScriptedAuthor(check=check)
+
+        outcome, detail = await _run(author)
+
+        assert detail["check"] == "mended"
+        assert _bodies(outcome)["P01"].startswith("You nod.")
+        assert not _bodies(outcome)["P04"].startswith("You nod.")
+        reread = author.calls[-1][1]
+        assert "report only on these pages: P01, P02, P04" in reread
+
+    async def test_a_slip_whose_mend_was_refused_is_listed_once(self) -> None:
+        """The second reading may word an old slip differently."""
+
+        def check(_prompt: str, nth: int) -> str:
+            again = [slip("P02", why="Who is Otis?")]
+            return json.dumps(
+                {"slips": [slip("P02"), slip("P04")] if not nth else again}
+            )
+
+        def mend(prompt: str, _nth: int) -> str:
+            pages = json.loads(mend_pages(prompt))
+            return json.dumps({k: v for k, v in pages.items() if k == "P04"})
+
+        author = ScriptedAuthor(check=check, mend=mend)
+
+        _, detail = await _run(author)
+
+        assert [s["page"] for s in detail["slips_left"]] == ["P02"]
+
+    async def test_a_worse_fault_is_not_hidden_by_a_lesser_one_on_its_page(
+        self,
+    ) -> None:
+        """Two faults of one kind on one page are two faults."""
+        lesser = slip("P04", mend_page="P01", confuses_reader=False)
+        worse = slip("P04", why="Who is this?")
+
+        def mend(prompt: str, _nth: int) -> str:
+            pages = json.loads(mend_pages(prompt))
+            return json.dumps({k: v for k, v in pages.items() if k == "P04"})
+
+        author = ScriptedAuthor(
+            check=lambda _p, n: json.dumps(
+                {"slips": [worse] if n else [lesser, worse]}
+            ),
+            mend=mend,
+        )
+
+        outcome, detail = await _run(author)
+
+        assert (outcome.status, detail["check"]) == ("needs_review", "slips_left")
+        assert [s["confuses_reader"] for s in detail["slips_left"]] == [False, True]
+
+    @pytest.mark.parametrize("nth_unread", [0, 1])
+    async def test_a_fault_nobody_can_read_sends_the_book_to_a_person(
+        self, nth_unread: int
+    ) -> None:
+        """Whatever was mended, that fault is still in the book somewhere."""
+
+        def check(_prompt: str, nth: int) -> str:
+            found = [slip("P02")] if nth == 0 else []
+            if nth == nth_unread:
+                found = [slip("P02"), slip("somewhere near the end")]
+            return json.dumps({"slips": found})
+
+        outcome, detail = await _run(ScriptedAuthor(check=check))
+
+        assert (outcome.status, outcome.clean_downgrade) == ("needs_review", True)
+        assert detail["check"] == "not_confirmed"
+        assert "route_check:1_unreadable" in outcome.stage_log
+
+    async def test_a_slip_found_on_the_second_reading_is_mended_too(self) -> None:
+        """A mend can break the page after it, so finding that is not the end."""
+        rounds = [[slip("P02")], [slip("P04")], []]
+
+        def check(_prompt: str, nth: int) -> str:
+            return json.dumps({"slips": rounds[nth]})
+
+        author = ScriptedAuthor(check=check)
+
+        outcome, detail = await _run(author)
+
+        assert [outcome.status, detail["check"]] == ["passed", "mended"]
+        assert [author.count("check"), author.count("mend")] == [3, 2]
 
     async def test_a_book_with_slips_left_goes_to_a_person(self) -> None:
         author = ScriptedAuthor(
@@ -473,7 +682,56 @@ class TestTheRouteCheck:
 
         assert "You nod." not in json.dumps(outcome.storybook)
         assert outcome.report["ok"] is True
-        assert (outcome.status, detail["check"]) == ("needs_review", "not_confirmed")
+        assert (outcome.status, detail["check"]) == ("needs_review", "slips_left")
+        assert [s["page"] for s in detail["slips_left"]] == ["P02"]
+
+    async def test_a_check_that_never_answers_costs_the_check_and_not_the_book(
+        self,
+    ) -> None:
+        class Silent(ScriptedAuthor):
+            async def complete(self, **call: Any) -> Any:
+                if call["system"].startswith("You are a continuity editor"):
+                    await asyncio.sleep(60)
+                return await super().complete(**call)
+
+        limits = RouteMapLimits(reading_level_passes=0, polish_cutoff_seconds=1.5)
+
+        outcome, detail = await _run(Silent(), limits=limits)
+
+        assert outcome.storybook is not None
+        assert (outcome.status, outcome.clean_downgrade) == ("needs_review", True)
+        assert detail["check"] == "not_run"
+        assert "route_check:cut_off" in outcome.stage_log
+
+    async def test_a_slip_the_guard_refuses_does_not_cost_the_book(self) -> None:
+        """An editor may quote a real child's name back, and it must not be sent."""
+        named = json.dumps({"slips": [slip("P02", why="Who is Emma?")]})
+        author = ScriptedAuthor(check=lambda _p, n: '{"slips": []}' if n else named)
+
+        outcome, detail = await _run(author)
+
+        assert (outcome.status, detail["check"]) == ("passed", "mended")
+        assert "Emma" not in json.dumps(author.calls)
+        faults = pages_to_mend(author.calls[3][1])["P02"]["faults"]
+        assert "does not fit" in faults[0]
+
+    async def test_no_mend_starts_once_the_clock_has_run_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        late: list[bool] = []
+
+        def check(_prompt: str, _nth: int) -> str:
+            late.append(True)
+            return json.dumps({"slips": [slip("P02")]})
+
+        monkeypatch.setattr(pipeline._Run, "out_of_time", lambda _self: bool(late))
+        author = ScriptedAuthor(check=check)
+
+        outcome, detail = await _run(author)
+
+        assert (author.count("check"), author.count("mend")) == (1, 0)
+        assert (outcome.status, detail["check"]) == ("needs_review", "slips_left")
+        assert "mend:out_of_time" in outcome.stage_log
 
     async def test_out_of_time_the_book_is_kept_and_marked_unchecked(self) -> None:
         author = ScriptedAuthor()
@@ -489,6 +747,50 @@ class TestTheRouteCheck:
 
 class TestTheGate:
     """The same validator every other book passes."""
+
+    @pytest.mark.parametrize(
+        ("rescue_until", "mended"), [(1_620.0, True), (0.0, False)]
+    )
+    async def test_a_blocked_book_is_mended_even_when_time_is_up(
+        self, monkeypatch: pytest.MonkeyPatch, rescue_until: float, mended: bool
+    ) -> None:
+        """A blocked book is never saved, so leaving it blocked would lose it."""
+
+        class Slow(ScriptedAuthor):
+            async def complete(self, **call: Any) -> Any:
+                await asyncio.sleep(0.01)
+                return await super().complete(**call)
+
+        real = pipeline.run_gate
+
+        def gate(document: Any, *args: Any, **kwargs: Any) -> Any:
+            result = real(document, *args, **kwargs)
+            if "You nod." in json.dumps(document):
+                return result
+            report = ValidationReport()
+            report.add(
+                ValidationFinding(
+                    rule_id="X-1",
+                    severity=Severity.ERROR,
+                    story_id="s",
+                    message="page is wrong",
+                    node_id="P02",
+                )
+            )
+            return replace(result, report=report, blocked=True)
+
+        monkeypatch.setattr(pipeline, "run_gate", gate)
+        limits = RouteMapLimits(
+            polish_deadline_seconds=-1.0,
+            polish_cutoff_seconds=0.0,
+            rescue_cutoff_seconds=rescue_until,
+        )
+
+        outcome, _ = await _run(Slow(), limits=limits)
+
+        assert outcome.clean_downgrade is mended
+        assert ("mend:1_of_1" in outcome.stage_log) is mended
+        assert ("mend:cut_off" in outcome.stage_log) is not mended
 
     async def test_pages_the_gate_blocks_on_are_mended_once(
         self, monkeypatch: pytest.MonkeyPatch
@@ -524,12 +826,13 @@ class TestTheGate:
             msg = "backend is down"
             raise ProviderError(msg)
 
-        author = ScriptedAuthor(reading_level=level)
+        author = ScriptedAuthor(write=write_hard_pages, reading_level=level)
 
         outcome, detail = await _run(
             author, limits=RouteMapLimits(reading_level_passes=1)
         )
 
+        assert author.count("reading_level") == 1
         assert outcome.status == "passed"
         assert detail["check"] == "clean"
 

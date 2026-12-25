@@ -19,6 +19,7 @@ from cyo_adventure.events import Actor, EventType, record_event
 from cyo_adventure.generation.guarded import PiiGuardedProvider
 from cyo_adventure.generation.metered import MeteredProvider, ledger_of
 from cyo_adventure.generation.pii import assert_prompt_pii_safe
+from cyo_adventure.generation.route_map.report import after_rewrite
 from cyo_adventure.moderation.classifiers import run_classifiers
 from cyo_adventure.moderation.leaf_diversity import run_leaf_diversity_check
 from cyo_adventure.moderation.personalizable_slots import (
@@ -39,6 +40,7 @@ from cyo_adventure.moderation.report import (
 from cyo_adventure.moderation.review_provider import (
     ReviewProvider,
     build_review_provider,
+    is_independent,
     resolve_review_settings,
     review_provenance,
 )
@@ -134,6 +136,7 @@ def _build_guarded_review(
     generator_model: str | None,
     pii: PiiContext,
     generation_provider: GenerationProvider,
+    written_by: str | None = None,
 ) -> tuple[PiiGuardedProvider, bool]:
     """Build the review provider, guard it, and bill it to the job's ledger.
 
@@ -146,6 +149,8 @@ def _build_guarded_review(
         generation_provider: The generation provider the caller passed in.
             Read for the ledger it may carry and for the backend it actually
             resolved to.
+        written_by: The label recorded for the backend that wrote the version,
+            when that is not ``generation_provider``.
 
     Returns:
         The guarded (and, when the run is metered, metered) review provider,
@@ -196,6 +201,17 @@ def _build_guarded_review(
         generator_provider=effective_generator,
         generator_model=generator_model,
     )
+    # #CRITICAL: security: a stored book may be reviewed again beside a provider
+    # that did not write it. The one that did must pass the same comparison, or a
+    # model that reviews its own book is recorded as somebody else.
+    # #VERIFY: tests/unit/test_review_metering.py::
+    # test_a_stored_book_is_judged_against_the_backend_that_wrote_it.
+    if written_by is not None:
+        independent = independent and is_independent(
+            review_settings,
+            generator_provider=written_by,
+            generator_model=generator_model,
+        )
     # #CRITICAL: payment/financial: the review provider is built HERE rather
     # than passed in, so its calls escape the job's ledger entirely unless they
     # are metered on this path. Review is a large share of a job's calls
@@ -231,6 +247,7 @@ async def run_moderation_pipeline(
     review_model_override: str | None = None,
     personalizable_slots: PersonalizableSlotsArg = PERSONALIZABLE_SLOTS_UNSET,
     allow_repair: bool = True,
+    written_by: str | None = None,
 ) -> None:
     """Screen a persisted draft story and drive it to in_review or needs_revision.
 
@@ -268,6 +285,9 @@ async def run_moderation_pipeline(
             definition). ``api/remoderate.py`` passes False because its
             subject is an already-PUBLISHED book: see the repair branch
             below for why that distinction is load-bearing.
+        written_by: The provider label stored with the version, passed by a
+            caller whose ``generation_provider`` may not be the one that wrote
+            it. The reviewer has to be independent of both.
 
     Raises:
         ResourceNotFoundError: when the story or version row is missing.
@@ -301,6 +321,7 @@ async def run_moderation_pipeline(
         generator_model=version_row.model,
         pii=pii,
         generation_provider=generation_provider,
+        written_by=written_by,
     )
     report.reviewer_independent = independent
     # Recorded from the RESOLVED settings, so an admin's per-stage model
@@ -711,6 +732,29 @@ def _stamp_mock_reviewer(report: ModerationReport) -> None:
     )
 
 
+def _did_not_repair(
+    review_settings: Settings, generation_provider: GenerationProvider
+) -> bool:
+    """Say whether the reviewer is someone other than who just answered.
+
+    Args:
+        review_settings: The resolved review settings.
+        generation_provider: The provider that made the repair.
+
+    Returns:
+        bool: False when the reviewing model made it.
+    """
+    label: object = getattr(generation_provider, "resolved_provider", None) or getattr(
+        generation_provider, "name", None
+    )
+    model: object = getattr(generation_provider, "model", None)
+    return is_independent(
+        review_settings,
+        generator_provider=label if isinstance(label, str) else None,
+        generator_model=model if isinstance(model, str) else None,
+    )
+
+
 async def _attempt_and_adopt_repair(
     *,
     session: AsyncSession,
@@ -799,8 +843,15 @@ async def _attempt_and_adopt_repair(
     # override. This mirrors the caller's own stamp on the pre-repair report.
     # #VERIFY: tests/unit/test_moderation_pipeline.py::
     # test_an_adopted_repair_records_the_overridden_model_not_the_default.
+    # #CRITICAL: security: whoever made the repair wrote part of what is reviewed
+    # now, and need not be who wrote the book: a cascade may answer from another
+    # leg, and a rescreened book may be repaired by the configured default.
+    # #VERIFY: tests/unit/test_moderation_pipeline.py::
+    # test_a_repair_by_the_reviewing_model_is_not_independently_reviewed.
     repaired_report = ModerationReport(
-        reviewer_independent=independent, reviewer=review_provenance(review_settings)
+        reviewer_independent=independent
+        and _did_not_repair(review_settings, generation_provider),
+        reviewer=review_provenance(review_settings),
     )
     if mock_reviewer:
         _stamp_mock_reviewer(repaired_report)
@@ -836,6 +887,12 @@ async def _attempt_and_adopt_repair(
 
     repaired_report.repaired = True
     version_row.blob = revised
+    # #CRITICAL: data-integrity: a route-map book's stored report can say that
+    # every route was followed and nothing was wrong. That was said of the prose
+    # just replaced, and the reviewer reads it before approving.
+    # #VERIFY: tests/unit/test_moderation_pipeline.py::
+    # test_an_adopted_repair_takes_back_a_clean_route_check.
+    version_row.validation_report = after_rewrite(version_row.validation_report)
     # #CRITICAL: data-integrity: the blob just changed under a flag derived
     # from the PREVIOUS blob. `personalization_eligible` is written once at
     # persist time (generation/persistence.py) and read verbatim by

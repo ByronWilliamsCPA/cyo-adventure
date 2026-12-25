@@ -3131,7 +3131,13 @@ def test_route_check_is_absent_for_a_book_made_any_other_way() -> None:
 
 def test_route_check_shows_the_slips_that_are_left() -> None:
     left = [
-        {"page": "P02", "why": "Pip is not here yet", "quote": "Pip waves"},
+        {
+            "page": "P02",
+            "why": "Pip is not here yet",
+            "quote": "Pip waves",
+            "mend_page": "P01",
+            "fix": "Say who Pip is.",
+        },
         {"page": "P05", "why": "A small thing", "confuses_reader": False},
         {"page": "P06"},
         "odd",
@@ -3149,6 +3155,24 @@ def test_route_check_shows_the_slips_that_are_left() -> None:
         ("P02", "Pip is not here yet", "Pip waves", True),
         ("P05", "A small thing", "", False),
     ]
+    assert [(slip.change_node_id, slip.suggestion) for slip in check.slips] == [
+        ("P01", "Say who Pip is."),
+        ("P05", ""),
+    ]
+
+
+def test_a_page_a_route_map_book_left_wrong_is_shown_to_the_reviewer() -> None:
+    """RM-2 is reported nowhere else, so leaving it out would hide it."""
+    finding = {
+        "rule_id": "RM-2",
+        "severity": "warning",
+        "node_id": "P02",
+        "message": "P02 runs 3 words and should be 40",
+    }
+
+    shown = review_surface._validator_findings({"ok": True, "findings": [finding]})
+
+    assert [(view.rule_id, view.node_id) for view in shown] == [("RM-2", "P02")]
 
 
 @pytest.mark.parametrize("stored", ["perfect", None, 4])

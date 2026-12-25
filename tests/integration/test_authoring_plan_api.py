@@ -788,7 +788,7 @@ async def _young_request_id(client: AsyncClient, seed: Seed, length: str) -> str
 async def test_route_map_plan_is_run_and_the_book_can_be_reviewed(
     client: AsyncClient, seed: Seed, sessions: async_sessionmaker[AsyncSession]
 ) -> None:
-    """ADR-030, end to end: plan, run, save, and show the reviewer the result."""
+    """ADR-033, end to end: plan, run, save, and show the reviewer the result."""
     req_id = await _young_request_id(client, seed, "short")
 
     planned = await client.post(
