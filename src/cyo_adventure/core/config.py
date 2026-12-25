@@ -199,6 +199,11 @@ def _require_strong_token_secret(
         raise ConfigurationError(msg)
 
 
+# How hard a model thinks before it answers. "default" sends nothing and leaves the
+# backend's own default in force.
+EffortLevel = Literal["default", "low", "medium", "high", "xhigh", "max"]
+
+
 class Settings(BaseSettings):
     """
     Configuration settings for the application, loaded from environment variables.
@@ -539,9 +544,20 @@ class Settings(BaseSettings):
     # their own default level. "default" sends no parameter. A caller that wants a
     # different level for one stage passes a copy of these settings
     # (see generation/route_map/providers.py).
-    anthropic_effort: Literal["default", "low", "medium", "high", "xhigh", "max"] = (
-        "default"
-    )
+    anthropic_effort: EffortLevel = "default"
+
+    # Route-map authoring (ADR-030). The page limit is about time, not taste: the
+    # whole plan is one answer, and past roughly this size it stops fitting inside
+    # one provider call and the job's own timeout. Every short and medium layout up
+    # to age 11 is under it.
+    route_map_max_pages: int = Field(default=130, ge=10, le=700)
+    # How hard each stage thinks on the direct Anthropic leg. Planning costs most
+    # and is where the story is made, so it is the one worth raising: "high" plans
+    # read slightly better in blind tests and cost about two and a half times as
+    # much. Backends without an effort setting ignore these.
+    route_map_plan_effort: EffortLevel = "low"
+    route_map_prose_effort: EffortLevel = "low"
+    route_map_check_effort: EffortLevel = "medium"
 
     # Per-call deadline for the direct Anthropic leg, covering the whole streamed
     # answer. Longer than llm_timeout_seconds because this leg's calls are longer:
