@@ -55,16 +55,18 @@ def _reject_enabling_outside_the_family_lane(
 ) -> None:
     """Refuse any write that would leave a forbidden provider's row enabled.
 
-    D1 (ruled 2026-08-23, ``UW-C346``) restricts kid- and guardian-triggered
-    generation to ``provider.py::FAMILY_LANE_PROVIDERS``. Every authoring plan
-    is created against a family story request, so the worker builds every one
-    of them with ``lane="family"``.
+    D1 (ruled 2026-08-23, amended 2026-12-25, ``UW-C346``) restricts kid- and
+    guardian-triggered generation to ``provider.py::FAMILY_LANE_PROVIDERS``.
+    Every authoring plan is created against a family story request, so the
+    worker builds every one of them with ``lane="family"``. That set names every
+    provider the request schema accepts today, so this check only bites when a
+    provider is added to the schema before anyone has ruled on it.
 
     The rule enforced here is "a row whose provider is outside that set may
-    exist but may not be ENABLED", not "may not exist": D1 still permits the
-    direct leg for out-of-band admin content generation, the seed migration's
-    ``ON CONFLICT DO NOTHING`` makes a deleted row come back ENABLED on any
-    replay, and the admin surface has to be able to show what was withdrawn.
+    exist but may not be ENABLED", not "may not exist": the lane rule is about
+    family-triggered work only, the seed migration's ``ON CONFLICT DO NOTHING``
+    makes a deleted row come back ENABLED on any replay, and the admin surface
+    has to be able to show what was withdrawn.
 
     Args:
         provider: The row's provider. On create this is untrusted request

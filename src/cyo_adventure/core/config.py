@@ -533,6 +533,28 @@ class Settings(BaseSettings):
     # isolation (no failover masking a leg's true yield).
     provider_fallback_enabled: bool = True
 
+    # How hard the direct Anthropic leg thinks. Separate from llm_effort because
+    # the two backends treat "send nothing" differently: OpenRouter then turns
+    # reasoning off, while the current direct models always think and fall back to
+    # their own default level. "default" sends no parameter. A caller that wants a
+    # different level for one stage passes a copy of these settings
+    # (see generation/route_map/providers.py).
+    anthropic_effort: Literal["default", "low", "medium", "high", "xhigh", "max"] = (
+        "default"
+    )
+
+    # Per-call deadline for the direct Anthropic leg, covering the whole streamed
+    # answer. Longer than llm_timeout_seconds because this leg's calls are longer:
+    # a full story plan is one completion of tens of thousands of tokens, some of
+    # them hidden reasoning, and at the old 120s the first real plan would have
+    # been cut off part-way every time and retried into the same wall.
+    # #ASSUME: timing: three attempts at this ceiling fit inside
+    # generation_job_timeout_seconds only once, so a leg that hangs to the
+    # deadline on every attempt loses the job to the job timeout, not to this one.
+    # #VERIFY: tests/unit/test_config.py::
+    # test_the_anthropic_deadline_leaves_room_for_the_rest_of_the_job.
+    anthropic_timeout_seconds: int = Field(default=600, ge=30, le=1800)
+
     # Provider endpoint. OpenRouter's base url is stable.
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
 

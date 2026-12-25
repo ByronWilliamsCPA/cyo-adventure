@@ -13,9 +13,10 @@ the three-layer failure model:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 
 import anthropic as anthropic_sdk
 import httpx
@@ -45,7 +46,7 @@ from cyo_adventure.generation.providers._base import (
 from cyo_adventure.generation.usage import Completion, TokenUsage
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import AsyncIterator, Callable
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -97,6 +98,64 @@ def _anthropic_ok_body(text: str) -> dict[str, object]:
         "stop_sequence": None,
         "usage": {"input_tokens": 10, "output_tokens": 5},
     }
+
+
+def _sse(events: list[dict[str, object]]) -> httpx.Response:
+    """Return a 200 event-stream response carrying ``events`` in order."""
+    text = "".join(
+        f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events
+    )
+    return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=text)
+
+
+def _anthropic_events(
+    text: str | None,
+    *,
+    stop_reason: str | None = "end_turn",
+    usage: dict[str, object] | None = None,
+) -> list[dict[str, object]]:
+    """Return the event sequence the Messages API streams for one text answer.
+
+    ``text=None`` streams no content block at all, which is what an answer
+    spent entirely on hidden reasoning looks like once the reasoning is dropped.
+    ``stop_reason=None`` leaves the closing events off, which is what a
+    connection the far end gave up on looks like.
+    """
+    opening = _anthropic_ok_body("")
+    opening["content"] = []
+    opening["stop_reason"] = None
+    if usage is not None:
+        opening["usage"] = usage
+    events: list[dict[str, object]] = [{"type": "message_start", "message": opening}]
+    if text is not None:
+        events += [
+            {
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {"type": "text", "text": ""},
+            },
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": text},
+            },
+            {"type": "content_block_stop", "index": 0},
+        ]
+    if stop_reason is not None:
+        events += [
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+                "usage": {"output_tokens": 5},
+            },
+            {"type": "message_stop"},
+        ]
+    return events
+
+
+def _anthropic_ok(text: str) -> httpx.Response:
+    """Return a complete streamed text answer."""
+    return _sse(_anthropic_events(text))
 
 
 def _anthropic_error_body(error_type: str, message: str) -> dict[str, object]:
@@ -1674,7 +1733,7 @@ class TestAnthropicProvider:
         """A 200 response returns the text content, stripped of any code fence."""
 
         def handler(_request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, json=_anthropic_ok_body("```json\n{}\n```"))
+            return _anthropic_ok("```json\n{}\n```")
 
         provider = self._provider(handler)
         result = await provider.complete(system="s", prompt="p", max_tokens=100)
@@ -1683,9 +1742,7 @@ class TestAnthropicProvider:
     @pytest.mark.asyncio
     async def test_name_and_model_properties(self) -> None:
         """name and model both reflect the configured model id."""
-        provider = self._provider(
-            lambda _r: httpx.Response(200, json=_anthropic_ok_body("x"))
-        )
+        provider = self._provider(lambda _r: _anthropic_ok("x"))
         assert provider.name == "anthropic:claude-sonnet-4-6"
         assert provider.model == "claude-sonnet-4-6"
 
@@ -1700,7 +1757,7 @@ class TestAnthropicProvider:
                 return httpx.Response(
                     429, json=_anthropic_error_body("rate_limit_error", "slow down")
                 )
-            return httpx.Response(200, json=_anthropic_ok_body("ok"))
+            return _anthropic_ok("ok")
 
         provider = self._provider(handler)
         result = await provider.complete(system="s", prompt="p", max_tokens=10)
@@ -1805,9 +1862,7 @@ class TestAnthropicProvider:
         """A 200 with no text content block is treated as a retryable malformed success."""
 
         def handler(_request: httpx.Request) -> httpx.Response:
-            body = _anthropic_ok_body("")
-            body["content"] = []
-            return httpx.Response(200, json=body)
+            return _sse(_anthropic_events(None))
 
         provider = AnthropicProvider(
             api_key="test-key",
@@ -1842,7 +1897,7 @@ class TestAnthropicProvider:
                 return httpx.Response(
                     status, json=_anthropic_error_body("api_error", "overloaded")
                 )
-            return httpx.Response(200, json=_anthropic_ok_body("ok"))
+            return _anthropic_ok("ok")
 
         provider = self._provider(handler)
         result = await provider.complete(system="s", prompt="p", max_tokens=10)
@@ -1863,9 +1918,9 @@ class TestAnthropicProvider:
         """
 
         def handler(_request: httpx.Request) -> httpx.Response:
-            body = _anthropic_ok_body("x")
-            body["content"] = None
-            return httpx.Response(200, json=body)
+            events = _anthropic_events(None)
+            cast("dict[str, object]", events[0]["message"])["content"] = None
+            return _sse(events)
 
         provider = AnthropicProvider(
             api_key="test-key",
@@ -1929,6 +1984,198 @@ class TestAnthropicProvider:
         ) as exc_info:
             await provider.complete(system="s", prompt="p", max_tokens=10)
         assert exc_info.value.leg_fatal is False
+
+
+class TestAnthropicStreaming:
+    """What the direct adapter sends, and how it reads the way an answer ends."""
+
+    def _provider(
+        self,
+        handler: Callable[[httpx.Request], httpx.Response],
+        *,
+        model: str = "claude-opus-5-6",
+        effort: Literal["low", "medium", "high"] | None = None,
+        max_retries: int = 1,
+        timeout_seconds: int = 5,
+    ) -> AnthropicProvider:
+        return AnthropicProvider(
+            api_key="test-key",
+            model=model,
+            base_url="https://api.anthropic.com",
+            timeout_seconds=timeout_seconds,
+            effort=effort,
+            max_retries=max_retries,
+            backoff_base_seconds=0,
+            client=_anthropic_client(handler),
+        )
+
+    async def _sent(self, **kwargs: object) -> dict[str, object]:
+        """Run one call and return the JSON body the adapter put on the wire."""
+        seen: list[dict[str, object]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append(json.loads(request.content))
+            return _anthropic_ok("ok")
+
+        provider = self._provider(handler, **kwargs)  # type: ignore[arg-type]
+        await provider.complete(system="s", prompt="p", max_tokens=10)
+        return seen[0]
+
+    @pytest.mark.asyncio
+    async def test_the_request_is_streamed(self) -> None:
+        """A long plan is one completion; an idle connection would be dropped."""
+        assert (await self._sent())["stream"] is True
+
+    @pytest.mark.asyncio
+    async def test_effort_is_sent_where_the_api_reads_it(self) -> None:
+        """Effort lives inside output_config, not at the top level."""
+        body = await self._sent(effort="low")
+        assert body["output_config"] == {"effort": "low"}
+
+    @pytest.mark.asyncio
+    async def test_no_effort_leaves_the_model_on_its_default(self) -> None:
+        """An unset effort is absent from the request, not sent as null."""
+        assert "output_config" not in await self._sent()
+
+    @pytest.mark.asyncio
+    async def test_effort_is_not_sent_to_a_model_that_rejects_it(self) -> None:
+        """The older small model answers 400 to the parameter, so it is dropped."""
+        body = await self._sent(model="claude-haiku-4-5", effort="low")
+        assert "output_config" not in body
+
+    @pytest.mark.asyncio
+    async def test_a_cut_off_answer_reports_length(self) -> None:
+        """Truncation arrives under the same spelling as every other adapter."""
+        provider = self._provider(
+            lambda _r: _sse(_anthropic_events('{"a": ', stop_reason="max_tokens"))
+        )
+        result = await provider.complete(system="s", prompt="p", max_tokens=10)
+        assert result.finish_reason == "length"
+
+    @pytest.mark.asyncio
+    async def test_a_cap_spent_on_thinking_is_leg_fatal(self) -> None:
+        """No text at the cap repeats identically, so it is not retried."""
+        calls = {"n": 0}
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            return _sse(_anthropic_events(None, stop_reason="max_tokens"))
+
+        provider = self._provider(handler, max_retries=3)
+        with pytest.raises(ProviderError, match="output limit") as exc_info:
+            await provider.complete(system="s", prompt="p", max_tokens=10)
+        assert exc_info.value.leg_fatal is True
+        assert calls["n"] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_refusal_is_leg_fatal_even_with_partial_text(self) -> None:
+        """A declined answer is never handed on as if it were the whole story."""
+        calls = {"n": 0}
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            return _sse(_anthropic_events("Once upon", stop_reason="refusal"))
+
+        provider = self._provider(handler, max_retries=3)
+        with pytest.raises(ProviderError, match="declined") as exc_info:
+            await provider.complete(system="s", prompt="p", max_tokens=10)
+        assert exc_info.value.leg_fatal is True
+        assert calls["n"] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_stream_that_ends_without_a_stop_reason_is_transient(self) -> None:
+        """Half an answer with no ending is a dropped call, so it is retried."""
+        calls = {"n": 0}
+
+        def handler(_request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return _sse(_anthropic_events("half a", stop_reason=None))
+            return _anthropic_ok("whole")
+
+        provider = self._provider(handler, max_retries=2)
+        result = await provider.complete(system="s", prompt="p", max_tokens=10)
+        assert result.text == "whole"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("kind", "fatal"),
+        [
+            ("overloaded_error", False),
+            ("api_error", False),
+            ("something_new", False),
+            ("invalid_request_error", True),
+            ("permission_error", True),
+        ],
+    )
+    async def test_an_error_inside_an_open_stream_is_judged_by_its_type(
+        self, kind: str, *, fatal: bool
+    ) -> None:
+        """The HTTP status is already 200, so the error's own type decides."""
+        events = [
+            *_anthropic_events("Once", stop_reason=None),
+            _anthropic_error_body(kind, "vendor words that must not be echoed"),
+        ]
+        provider = self._provider(lambda _r: _sse(events))
+        with pytest.raises(ProviderError) as exc_info:
+            await provider.complete(system="s", prompt="p", max_tokens=10)
+        assert exc_info.value.leg_fatal is fatal
+        assert "vendor words" not in str(exc_info.value)
+
+    @pytest.mark.asyncio
+    async def test_a_connection_dropped_mid_stream_is_transient(self) -> None:
+        """A raw transport error mid-answer stays inside the retry contract."""
+
+        class _Dropped(httpx.AsyncByteStream):
+            async def __aiter__(self) -> AsyncIterator[bytes]:
+                yield b'event: ping\ndata: {"type": "ping"}\n\n'
+                msg = "peer closed connection"
+                raise httpx.RemoteProtocolError(msg)
+
+        provider = self._provider(
+            lambda _r: httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, stream=_Dropped()
+            )
+        )
+        with pytest.raises(ProviderError) as exc_info:
+            await provider.complete(system="s", prompt="p", max_tokens=10)
+        assert exc_info.value.leg_fatal is False
+
+    @pytest.mark.asyncio
+    async def test_a_success_that_is_not_an_event_stream_is_transient(self) -> None:
+        """A proxy's page answering 200 is retried, not read as an answer."""
+        provider = self._provider(
+            lambda _r: httpx.Response(
+                200, headers={"content-type": "text/html"}, text="<html>hi</html>"
+            )
+        )
+        with pytest.raises(ProviderError) as exc_info:
+            await provider.complete(system="s", prompt="p", max_tokens=10)
+        assert exc_info.value.leg_fatal is False
+
+    @pytest.mark.asyncio
+    async def test_a_stream_that_never_finishes_is_cut_off_at_the_deadline(
+        self,
+    ) -> None:
+        """Keep-alives defeat a per-chunk timeout; the overall deadline does not."""
+
+        class _Endless(httpx.AsyncByteStream):
+            async def __aiter__(self) -> AsyncIterator[bytes]:
+                while True:
+                    yield b'event: ping\ndata: {"type": "ping"}\n\n'
+                    await asyncio.sleep(0.01)
+
+        provider = self._provider(
+            lambda _r: httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, stream=_Endless()
+            ),
+            timeout_seconds=1,
+        )
+        started = time.monotonic()
+        with pytest.raises(ProviderError) as exc_info:
+            await provider.complete(system="s", prompt="p", max_tokens=10)
+        assert exc_info.value.leg_fatal is False
+        assert time.monotonic() - started < 4
 
 
 # ---------------------------------------------------------------------------
@@ -2141,7 +2388,7 @@ class TestUsageCapture:
 
         def handler(request: httpx.Request) -> httpx.Response:
             _ = request
-            return httpx.Response(200, json=_anthropic_ok_body("hello"))
+            return _anthropic_ok("hello")
 
         provider = AnthropicProvider(
             api_key="test-key",
@@ -2161,7 +2408,7 @@ class TestUsageCapture:
 
     @pytest.mark.asyncio
     async def test_missing_usage_block_reports_unknown_tokens(self) -> None:
-        """A 200 whose usage block is absent yields unknown, not a crash.
+        """An answer whose usage block is absent yields unknown, not a crash.
 
         This is the #VERIFY for AnthropicProvider._extract_usage. The SDK builds
         Message by lenient construction, so ``usage`` is declared non-optional
@@ -2169,52 +2416,33 @@ class TestUsageCapture:
         would either raise inside the adapter or coerce junk into a spend
         figure.
         """
-        body = _anthropic_ok_body("hello")
-        del body["usage"]
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            _ = request
-            return httpx.Response(200, json=body)
-
         provider = AnthropicProvider(
             api_key="test-key",
             model="claude-sonnet-4-6",
             base_url="https://api.anthropic.com",
             timeout_seconds=5,
-            backoff_base_seconds=0,
-            client=_anthropic_client(handler),
         )
+        message = anthropic_sdk.types.Message.model_construct(content=[], usage=None)
 
-        result = await provider.complete(system="s", prompt="p", max_tokens=10)
-
-        assert result.text == "hello"
-        assert result.usage.input_tokens is None
-        assert result.usage.output_tokens is None
-        assert result.usage.is_known is False
+        assert provider._extract_usage(message) == (None, None)
 
     @pytest.mark.asyncio
     async def test_anthropic_non_integer_counts_report_unknown(self) -> None:
         """A stringified count from a proxy degrades to unknown, never to a sum."""
-        body = _anthropic_ok_body("hello")
-        body["usage"] = {"input_tokens": "10", "output_tokens": None}
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            _ = request
-            return httpx.Response(200, json=body)
-
         provider = AnthropicProvider(
             api_key="test-key",
             model="claude-sonnet-4-6",
             base_url="https://api.anthropic.com",
             timeout_seconds=5,
-            backoff_base_seconds=0,
-            client=_anthropic_client(handler),
+        )
+        reported = anthropic_sdk.types.Usage.model_construct(
+            input_tokens="10", output_tokens=None
+        )
+        message = anthropic_sdk.types.Message.model_construct(
+            content=[], usage=reported
         )
 
-        result = await provider.complete(system="s", prompt="p", max_tokens=10)
-
-        assert result.usage.input_tokens is None
-        assert result.usage.output_tokens is None
+        assert provider._extract_usage(message) == (None, None)
 
     @pytest.mark.asyncio
     async def test_cascade_attributes_usage_to_the_leg_that_answered(self) -> None:

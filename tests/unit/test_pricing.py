@@ -24,6 +24,7 @@ from cyo_adventure.core.pricing import (
     estimate_cost,
     price_for,
 )
+from cyo_adventure.generation.allowlist import DEFAULT_ALLOWLIST
 
 
 def _price(
@@ -268,6 +269,24 @@ def test_every_entry_is_fully_priced() -> None:
     assert unpriced == set()
     assert PRICES[("openrouter", "anthropic/claude-haiku-4.5")].fully_priced
     assert PRICES[("ollama", "qwen2.5:14b")].fully_priced
+
+
+@pytest.mark.unit
+def test_every_selectable_direct_model_has_a_price() -> None:
+    """A direct model an admin can pick must not report its jobs as incomplete.
+
+    Checked against the allowlist rather than a copied list: the gap this table
+    has fallen into before is a model enabled there and forgotten here.
+    """
+    selectable = {
+        seed.model_id
+        for seed in DEFAULT_ALLOWLIST
+        if seed.provider == "anthropic" and seed.enabled
+    }
+
+    assert selectable, "no direct model is enabled, so this would prove nothing"
+    unpriced = {m for m in selectable if price_for("anthropic", m) is None}
+    assert unpriced == set()
 
 
 @pytest.mark.unit

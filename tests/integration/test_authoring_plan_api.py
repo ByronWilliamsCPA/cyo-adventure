@@ -11,9 +11,10 @@ from typing import TYPE_CHECKING, cast
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select, text
+from sqlalchemy import select
 
 from cyo_adventure.db.models import GenerationJob, ProviderModelAllowlist
+from cyo_adventure.generation import allowlist as allowlist_module
 from cyo_adventure.generation import worker as worker_module
 from cyo_adventure.generation.fidelity import parse_fill_directive
 from cyo_adventure.generation.provider import MockProvider
@@ -88,30 +89,20 @@ pytestmark = pytest.mark.asyncio
 _CREATE = "/api/v1/story-requests"
 
 
-# The pair every working test in this module names. openrouter, not the
-# direct anthropic leg it used to be: an authoring plan is a family-lane
-# question, and since D1 (`UW-C346`, `UW-C350`) the read path refuses a
-# provider that lane forbids however the row is set. Written as literals, not
-# derived from `FAMILY_LANE_PROVIDERS`, so the expectation cannot drift with
-# the constant the production code reads (`AL-591`);
+# The pair every working test in this module names. Written as literals, not
+# derived from `FAMILY_LANE_PROVIDERS`, so the expectation cannot drift with the
+# constant the production code reads (`AL-591`);
 # tests/unit/test_allowlist.py::
-# test_the_direct_anthropic_provider_is_outside_the_family_lane is what fails
-# if the ruling ever changes.
+# test_the_family_lane_names_every_provider_the_table_may_hold pins the constant.
 _LANE_OK_PROVIDER = "openrouter"
 _LANE_OK_MODEL = "deepseek/deepseek-v4-pro"
 
-# The pair the family lane forbids, seeded ENABLED. No API caller can produce
-# this row any more (api/provider_allowlist.py returns 422 for it), so it
-# stands for the one thing that still can: a migration, seed script, or raw
-# SQL. test_family_lane_forbidden_pair_is_422 is what observes it.
+# The pair the lane veto is tested with. Since D1 was amended on 2026-12-25 the
+# real list names every provider the table may hold, so the
+# `forbidden_enabled_row` fixture narrows it for the one test that needs a
+# refusal: a stand-in for a provider added later that nobody has ruled on.
 _LANE_FORBIDDEN_PROVIDER = "anthropic"
 _LANE_FORBIDDEN_MODEL = "claude-sonnet-4-6"
-
-
-# The at-rest CHECK that `UW-C350` part (b) adds, naming the same rule. An
-# ENABLED row for a forbidden provider now violates it, so the veto test below
-# has to remove it to reach the state the read path defends against.
-_FAMILY_LANE_CHECK = "ck_provider_model_allowlist_enabled_family_lane"
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -135,42 +126,18 @@ async def _seed_allowlist(sessions: async_sessionmaker[AsyncSession]) -> None:
 @pytest_asyncio.fixture
 async def forbidden_enabled_row(
     sessions: async_sessionmaker[AsyncSession],
-) -> AsyncIterator[None]:
-    """Put an ENABLED row the family lane forbids into the table, then undo it.
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Put an ENABLED row in the table whose provider families may not use.
 
-    Two layers have to be stepped around to reach this state, which is the
-    measure of how deliberately unreachable it is: the API write path refuses
-    to create it (422 since `d1fb0b7b`), and the at-rest CHECK refuses to
-    store it (`UW-C350` part (b)). What remains is a database migrated before
-    that CHECK existed, or one where it has been dropped, which is exactly the
-    case the read-path veto is defence-in-depth for.
-
-    The constraint's own definition is read back from ``pg_constraint`` and
-    replayed verbatim on teardown rather than retyped here, so a later change
-    to the migration's predicate cannot be silently replaced by a stale copy
-    living in this test file. The app talks to its own connection, so unlike
-    tests/integration/test_allowlist.py this cannot ride on a rolled-back
-    transaction; the row and the constraint are restored explicitly instead.
+    The row is ordinary; what makes it forbidden is the narrowed list, so a
+    refusal can only have come from the lane rule and not from a missing or
+    disabled row.
     """
+    monkeypatch.setattr(
+        allowlist_module, "FAMILY_LANE_PROVIDERS", frozenset({"openrouter", "modal"})
+    )
     async with sessions() as session:
-        definition = await session.scalar(
-            text(
-                "SELECT pg_get_constraintdef(oid) FROM pg_constraint "
-                "WHERE conname = :name"
-            ),
-            {"name": _FAMILY_LANE_CHECK},
-        )
-        assert definition is not None, (
-            f"{_FAMILY_LANE_CHECK} is absent; this test asserts the read path "
-            "still refuses a row the constraint would have blocked, so it has "
-            "nothing to prove if the constraint was never there"
-        )
-        await session.execute(
-            text(
-                "ALTER TABLE provider_model_allowlist "
-                f"DROP CONSTRAINT {_FAMILY_LANE_CHECK}"
-            )
-        )
         session.add(
             ProviderModelAllowlist(
                 provider=_LANE_FORBIDDEN_PROVIDER,
@@ -179,27 +146,6 @@ async def forbidden_enabled_row(
             )
         )
         await session.commit()
-    try:
-        yield
-    finally:
-        async with sessions() as session:
-            await session.execute(
-                text(
-                    "DELETE FROM provider_model_allowlist "
-                    "WHERE provider = :provider AND model_id = :model_id"
-                ),
-                {
-                    "provider": _LANE_FORBIDDEN_PROVIDER,
-                    "model_id": _LANE_FORBIDDEN_MODEL,
-                },
-            )
-            await session.execute(
-                text(
-                    "ALTER TABLE provider_model_allowlist "
-                    f"ADD CONSTRAINT {_FAMILY_LANE_CHECK} {definition}"
-                )
-            )
-            await session.commit()
 
 
 async def _approved_request_id(client: AsyncClient, seed: Seed, text: str) -> str:
@@ -539,12 +485,10 @@ async def test_family_lane_forbidden_pair_is_422(
 ) -> None:
     """An ENABLED row the family lane forbids is still refused by the endpoint.
 
-    The only place the D1 read-path veto (`UW-C350` part (a)) is observable end
-    to end: `is_enabled_allowlist_pair`'s own tests call the helper directly,
-    and the write-path guard in api/provider_allowlist.py never sees this row
-    because a migration, seed script, or raw SQL put it there. Without this
-    test the swap of every other body in this module to an openrouter pair
-    would have removed the last case that can watch the veto fire.
+    The only place the read-path veto (`UW-C350` part (a)) is observable end to
+    end: `is_enabled_allowlist_pair`'s own tests call the helper directly, and
+    the write-path guard in api/provider_allowlist.py never sees a row a
+    migration, seed script, or raw SQL put there.
 
     The refusal is NOT the absence of a row: the `forbidden_enabled_row`
     fixture puts this exact pair in the table enabled, and the assertion below

@@ -774,11 +774,9 @@ async def _seed_provider_allowlist(session: AsyncSession) -> bool:
     # is_enabled_allowlist_pair is the single read path the authoring-plan
     # endpoint trusts. Seeding every DEFAULT_ALLOWLIST pair at its declared
     # ``enabled`` value, rather than hardcoding True, keeps the code-side
-    # mirror and the database in sync: since D1 (`UW-C346`) two rows are
-    # deliberately present but disabled, and seeding a disabled row as enabled
-    # would hand a dev database a (provider, model_id) pair the worker's
-    # family lane refuses to run, turning a config mismatch into a
-    # generation-time failure attributed to the job.
+    # mirror and the database in sync: some rows are deliberately present but
+    # disabled, and seeding one of those enabled would offer an admin a model
+    # that was withdrawn on purpose.
     # #VERIFY: test_seed_dev_data_seeds_provider_allowlist.
     rows = await session.execute(
         select(ProviderModelAllowlist.provider, ProviderModelAllowlist.model_id)
@@ -792,10 +790,8 @@ async def _seed_provider_allowlist(session: AsyncSession) -> bool:
             ProviderModelAllowlist(
                 provider=seed.provider,
                 model_id=seed.model_id,
-                # Not hardcoded True: since D1 (`UW-C346`) DEFAULT_ALLOWLIST
-                # carries rows that are deliberately present and disabled, and
-                # seeding those enabled would hand a dev database a pair the
-                # worker's family lane refuses to run.
+                # Not hardcoded True: DEFAULT_ALLOWLIST carries rows that are
+                # deliberately present and disabled.
                 enabled=seed.enabled,
                 display_name=seed.display_name,
             )

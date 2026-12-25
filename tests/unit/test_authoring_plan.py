@@ -23,6 +23,7 @@ from cyo_adventure.diversity.query import (
     StoryNeighbor,
 )
 from cyo_adventure.events import Actor, EventType
+from cyo_adventure.generation import allowlist as allowlist_module
 from cyo_adventure.generation.skeleton_match import select_skeleton_for_cell
 from cyo_adventure.story_requests.authoring_plan import (
     build_authoring_plan,
@@ -57,12 +58,11 @@ def _cell_13_16_medium_prose() -> list[str]:
     return candidates_for_cell("13-16", "medium", "prose")
 
 
-# The pair the accepted-path tests name. openrouter, not the direct anthropic
-# leg they used to name: an authoring plan is a family-lane question, and since
-# D1 (`UW-C346`, `UW-C350`) the read path refuses a provider that lane forbids
-# however the allowlist row is set. Literals rather than anything derived from
-# `FAMILY_LANE_PROVIDERS`, so the expectation cannot move with the constant the
-# production code reads (`AL-591`).
+# The pair the accepted-path tests name. Literals rather than anything derived
+# from `FAMILY_LANE_PROVIDERS`, so the expectation cannot move with the constant
+# the production code reads (`AL-591`). Every provider an allowlist row may name
+# is permitted to families since D1 was amended on 2026-12-25 (`UW-C346`), so the
+# forbidden pair is forbidden only inside a test that narrows the list first.
 _LANE_OK_PROVIDER = "openrouter"
 _LANE_OK_MODEL = "deepseek/deepseek-v4-pro"
 _LANE_FORBIDDEN_PROVIDER = "anthropic"
@@ -381,9 +381,9 @@ async def test_unallowlisted_provider_model_is_rejected() -> None:
 
 
 @pytest.mark.asyncio
-async def test_family_lane_forbidden_provider_is_rejected_though_the_row_is_enabled() -> (
-    None
-):
+async def test_family_lane_forbidden_provider_is_rejected_though_the_row_is_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """An enabled row for a forbidden provider is still refused (`UW-C350`(a)).
 
     ``allowlisted=True`` makes the fake session answer the allowlist query with
@@ -392,6 +392,9 @@ async def test_family_lane_forbidden_provider_is_rejected_though_the_row_is_enab
     the same property `tests/integration/test_authoring_plan_api.py::
     test_family_lane_forbidden_pair_is_422` proves through the endpoint.
     """
+    monkeypatch.setattr(
+        allowlist_module, "FAMILY_LANE_PROVIDERS", frozenset({"openrouter"})
+    )
     session = _FakeSession(allowlisted=True)
     plan = AuthoringPlanRequest(
         method="fresh_generation",

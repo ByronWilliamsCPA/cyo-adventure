@@ -2465,11 +2465,11 @@ async def run_generation_job(
                 # and no authoring metadata, so it resolves the global default
                 # provider below rather than an allowlist-validated override),
                 # so the book it produces reaches a child either way. D1
-                # (ruled 2026-08-23, UW-C346) restricts that work to the
-                # routed legs, and the lane is stated here rather than left to
-                # build_provider's default so the reason travels with the
-                # call. An admin's allowlisted override narrows WHICH
-                # permitted leg runs; it cannot widen the lane.
+                # (ruled 2026-08-23, amended 2026-12-25, UW-C346) restricts
+                # that work to FAMILY_LANE_PROVIDERS, and the lane is stated
+                # here rather than left to build_provider's default so the
+                # reason travels with the call. An admin's allowlisted override
+                # narrows WHICH permitted leg runs; it cannot widen the lane.
                 # #VERIFY: TestEffectiveProviderPerJobOverride::
                 # test_effective_provider_reads_job_authoring_override asserts
                 # the lane argument; tests/unit/test_provider_lane.py pins what

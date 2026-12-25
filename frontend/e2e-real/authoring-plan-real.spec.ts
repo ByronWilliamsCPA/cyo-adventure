@@ -104,15 +104,10 @@ test('an admin builds a real automated-provider plan constrained to the real all
   // allowlist table, not a hardcoded list, because the dialog offers only
   // rows whose `enabled` is true.
   //
-  // Deliberately NOT 'anthropic'. Migration
-  // 20260823140000_align_allowlist_with_d1_lane_ruling.sql disabled both
-  // direct-anthropic rows ("direct, withdrawn") under the D1 lane ruling: kid
-  // and guardian generation routes through OpenRouter or Modal only, never the
-  // owner's own Anthropic subscription. `FAMILY_LANE_PROVIDERS` in
-  // generation/provider.py is the authority and is {mock, openrouter, modal}.
-  // A disabled row renders no <option>, so the previous 'anthropic' selection
-  // simply waited until the 30s test timeout. Re-enabling those rows to satisfy
-  // this spec would reverse an owner decision; pick a permitted provider instead.
+  // A disabled row renders no <option>, so naming one here waits out the 30s
+  // test timeout instead of failing with a reason. The two older direct
+  // 'anthropic' rows are seeded disabled ("direct, withdrawn"); pick a row the
+  // seed enables.
   await page.getByRole('combobox', { name: /^Provider/ }).selectOption('openrouter')
   await page.getByRole('combobox', { name: /^Model/ }).selectOption('anthropic/claude-sonnet-4.6')
   await page.getByRole('button', { name: 'Create plan' }).click()

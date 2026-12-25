@@ -2437,15 +2437,18 @@ class ModerationSetting(UpdatedAtMixin, Base):
 _ALLOWLIST_PROVIDER_VALUES = "'anthropic', 'openrouter', 'modal'"
 
 # The providers an ENABLED allowlist row may name, mirroring the
-# ck_provider_model_allowlist_enabled_family_lane CHECK added by
-# 20260823160000_constrain_allowlist_enabled_to_the_family_lane.sql. This is
+# ck_provider_model_allowlist_enabled_family_lane CHECK as last set by
+# 20261225120000_permit_direct_anthropic_on_the_family_lane.sql. This is
 # the INTERSECTION of generation/provider.py::FAMILY_LANE_PROVIDERS with
 # _ALLOWLIST_PROVIDER_VALUES above, not a copy of either: 'mock' is family-lane
-# permitted but excluded from this table entirely by the sibling CHECK, and
-# 'anthropic' may hold a row here but only a DISABLED one (D1, `UW-C346`).
+# permitted but excluded from this table entirely by the sibling CHECK. Since
+# the 2026-12-25 amendment of D1 (`UW-C346`) the intersection is every provider
+# the table may hold, so the CHECK refuses nothing today; it is kept because it
+# is what makes a provider added to the table later disabled-only until the
+# lane rule names it too.
 # Spelled as a literal here rather than imported, for the same reason
 # _ALLOWLIST_PROVIDER_VALUES is: db/ does not import generation/.
-_FAMILY_LANE_ENABLED_PROVIDER_VALUES = "'modal', 'openrouter'"
+_FAMILY_LANE_ENABLED_PROVIDER_VALUES = "'anthropic', 'modal', 'openrouter'"
 
 
 class ProviderModelAllowlist(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin, Base):
@@ -2483,8 +2486,8 @@ class ProviderModelAllowlist(UUIDPrimaryKeyMixin, CreatedAtMixin, UpdatedAtMixin
     # family-lane rule (`UW-C350`(b)): a row whose provider is outside
     # generation/provider.py::FAMILY_LANE_PROVIDERS may EXIST but may not be
     # ENABLED, because every reader of this table resolves to a family-lane
-    # generation job. Existence stays legal deliberately: the withdrawn
-    # anthropic rows are disabled rather than deleted, since the original seed
+    # generation job. Existence stays legal deliberately: a withdrawn row is
+    # disabled rather than deleted, since the original seed
     # migration's ON CONFLICT DO NOTHING would re-insert a deleted row ENABLED
     # on any replay (`AL-589`). This mirror exists because the migration and
     # the ORM are compared structurally; it is not a second enforcement point.

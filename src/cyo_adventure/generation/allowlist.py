@@ -3,13 +3,17 @@
 Providers are a code-fixed enum; only the model id within a provider is
 admin-managed via ``api/provider_allowlist.py``. ``DEFAULT_ALLOWLIST`` is the
 code-side mirror of the CUMULATIVE state the Supabase migrations leave the
-table in, and the two are hand-synced. Three migrations contribute:
+table in, and the two are hand-synced. Four migrations contribute:
 
 * ``20260721230000_seed_provider_model_allowlist.sql`` inserts the original set.
 * ``20260818120000_retire_ollama_provider.sql`` deletes the ollama row and
   narrows the provider CHECK to the three that remain.
 * ``20260823140000_align_allowlist_with_d1_lane_ruling.sql`` adds the two
   DeepSeek rows and disables the two direct-anthropic rows (D1, ``UW-C346``).
+* ``20261225120000_permit_direct_anthropic_on_the_family_lane.sql`` adds the
+  three current direct-anthropic rows, enabled, after the owner lifted D1's
+  exclusion of that provider. The two rows withdrawn in August stay disabled:
+  they name superseded models, and an admin can re-enable either through the API.
 
 The docstring previously named an Alembic path
 (``migrations/versions/20260709_1000_add_provider_model_allowlist.py``) that
@@ -60,7 +64,7 @@ class AllowlistSeed:
     enabled: bool = True
 
     def __post_init__(self) -> None:
-        """Reject a seed that states the exact configuration D1 forbids.
+        """Reject a seed the database or the family lane would refuse.
 
         Raises:
             ConfigurationError: If ``provider`` is not one of
@@ -89,7 +93,7 @@ class AllowlistSeed:
                 "but names a provider the family generation lane forbids; a "
                 "kid- or guardian-triggered job may use only "
                 f"{sorted(FAMILY_LANE_PROVIDERS)}. Seed it with enabled=False "
-                "instead of deleting it (D1, `UW-C346`)."
+                "instead of deleting it (`UW-C346`)."
             )
             raise ConfigurationError(msg)
 
@@ -97,7 +101,7 @@ class AllowlistSeed:
 # #CRITICAL: security: an ENABLED row here is a pair the authoring-plan endpoint
 # will accept. Every authoring plan is created by a guardian for a family
 # against a story request, so a job built from one runs on the "family" lane,
-# where `provider.py::FAMILY_LANE_PROVIDERS` permits only the routed legs. The
+# where `provider.py::FAMILY_LANE_PROVIDERS` names the legs a job may use. The
 # legacy concept-intake path (api/generation.py's
 # POST /concepts/{id}/generate) creates a job without going through this
 # endpoint, and without a story request or authoring metadata at all, but the
@@ -109,12 +113,16 @@ class AllowlistSeed:
 # #VERIFY: tests/unit/test_allowlist.py::
 # test_no_enabled_seed_row_names_a_provider_the_family_lane_forbids.
 DEFAULT_ALLOWLIST: tuple[AllowlistSeed, ...] = (
-    # Retained but DISABLED by D1 (ruled 2026-08-23, `UW-C346`): routing
-    # family-triggered work through the operator's own Anthropic account is
-    # outside that account's terms. Kept as rows rather than deleted because
-    # the original seed migration's ``ON CONFLICT DO NOTHING`` suppresses a
-    # re-insert only while the row exists, so a deleted row comes back ENABLED
-    # on any replay of that seed.
+    # The direct-Anthropic rows families may use, since the owner amended D1 on
+    # 2026-12-25 (`UW-C346`): this leg now bills a pay-as-you-go API key rather
+    # than the personal subscription the original exclusion was about.
+    AllowlistSeed("anthropic", "claude-opus-5-6", "Claude Opus 5.6 (direct)"),
+    AllowlistSeed("anthropic", "claude-sonnet-5-6", "Claude Sonnet 5.6 (direct)"),
+    AllowlistSeed("anthropic", "claude-haiku-5-5", "Claude Haiku 5.5 (direct)"),
+    # Withdrawn by D1 in August and still DISABLED: superseded by the rows above.
+    # Kept as rows rather than deleted because the original seed migration's
+    # ``ON CONFLICT DO NOTHING`` suppresses a re-insert only while the row
+    # exists, so a deleted row comes back ENABLED on any replay of that seed.
     AllowlistSeed(
         "anthropic",
         "claude-sonnet-4-6",
@@ -157,10 +165,12 @@ async def is_enabled_allowlist_pair(
 
     Two independent conditions, both required: the row must exist and be
     enabled, and the provider must be one ``lane`` permits. The lane rule is a
-    parameter rather than a hardcoded family check because D1 withdrew the
-    direct Anthropic leg from family-triggered work only; out-of-band admin
-    generation may still use it, and hardcoding would make that legitimate
-    answer unreachable.
+    parameter rather than a hardcoded family check because the restriction is on
+    family-triggered work only; out-of-band admin generation may use a leg
+    families may not, and hardcoding would make that legitimate answer
+    unreachable. Every provider this table can hold is currently permitted to
+    families, so the check refuses nothing today; it is what a provider added
+    to the table later has to get past.
 
     Args:
         session: The request-scoped async session.

@@ -35,11 +35,17 @@ logger = get_logger(__name__)
 GenerationLane = Literal["family", "admin"]
 
 # #CRITICAL: security: the legs a kid- or guardian-triggered generation may
-# reach (D1, ruled 2026-08-23; UW-C346). The direct ``anthropic`` leg is absent
-# deliberately: routing family-triggered work through the operator's own
-# Anthropic account is outside that account's terms. This set is the only place
-# the rule is written down, and ``build_provider`` defaults to the lane it
-# constrains, so a new call site that says nothing is restricted, not exempt.
+# reach (D1, ruled 2026-08-23; UW-C346, amended 2026-12-25). D1 originally left
+# the direct ``anthropic`` leg out, because the only Anthropic account the
+# operator had was a personal subscription, and serving families through one is
+# outside its terms. The owner lifted that on 2026-12-25 for a different
+# arrangement: a pay-as-you-go API key (``ANTHROPIC_API_KEY``), which is what
+# this leg authenticates with. The ruling is about the KIND of credential, so
+# pointing this leg at a subscription's token would put the original objection
+# back in force.
+# This set is the only place the rule is written down, and ``build_provider``
+# defaults to the lane it constrains, so a provider added later is refused for
+# families until someone names it here.
 # PUBLIC (no leading underscore) because the rule now has to hold at two
 # boundaries, not one: ``build_provider`` refuses a forbidden leg at job time,
 # and ``api/provider_allowlist.py`` refuses to ENABLE a row naming one at
@@ -49,9 +55,9 @@ GenerationLane = Literal["family", "admin"]
 # already imports ``build_provider`` from here); the ban recorded in
 # tests/unit/test_allowlist.py is on the reverse.
 # #VERIFY: tests/unit/test_provider_lane.py::
-# TestFamilyLaneRejectsTheDirectAnthropicLeg::test_the_restrictive_lane_is_the_default.
+# TestFamilyLaneRefusesAnUnlistedProvider::test_the_restrictive_lane_is_the_default.
 FAMILY_LANE_PROVIDERS: Final[frozenset[str]] = frozenset(
-    {"mock", "openrouter", "modal"}
+    {"mock", "anthropic", "openrouter", "modal"}
 )
 
 # Providers that were once selectable and are now removed. Kept as data rather
@@ -638,7 +644,12 @@ def build_anthropic_leg(settings: Settings, model: str) -> GenerationProvider:
         api_key=settings.anthropic_api_key,
         model=model,
         base_url=settings.anthropic_base_url,
-        timeout_seconds=settings.llm_timeout_seconds,
+        timeout_seconds=settings.anthropic_timeout_seconds,
+        effort=(
+            None
+            if settings.anthropic_effort == "default"
+            else settings.anthropic_effort
+        ),
     )
 
 
@@ -758,10 +769,11 @@ def build_provider(
 
         lane: Which actor's request this generation serves. ``"family"``
             (the default, and the restrictive one) is any kid- or
-            guardian-triggered job and permits only the routed legs;
-            ``"admin"`` is out-of-band content generation an admin drives
-            and adds no constraint. Defaulting to the restrictive value is
-            deliberate: a call site that says nothing is restricted.
+            guardian-triggered job and permits only the legs named in
+            :data:`FAMILY_LANE_PROVIDERS`; ``"admin"`` is out-of-band content
+            generation an admin drives and adds no constraint. Defaulting to
+            the restrictive value is deliberate: a call site that says nothing
+            is restricted.
 
     Returns:
         A :class:`GenerationProvider` ready for injection into the worker.
@@ -811,7 +823,7 @@ def build_provider(
     # any leg is constructed, so a rejected lane never builds a credentialled
     # client. ``lane`` defaults to "family", which is the restricted lane.
     # #VERIFY: tests/unit/test_provider_lane.py::
-    # TestFamilyLaneRejectsTheDirectAnthropicLeg.
+    # TestFamilyLaneRefusesAnUnlistedProvider.
     if lane == "family" and provider not in FAMILY_LANE_PROVIDERS:
         msg = (
             f"provider '{provider}' is not permitted on the 'family' generation "

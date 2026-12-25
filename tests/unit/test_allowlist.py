@@ -9,6 +9,7 @@ import pytest
 
 from cyo_adventure.api.schemas import ProviderName
 from cyo_adventure.core.exceptions import ConfigurationError
+from cyo_adventure.generation import allowlist as allowlist_module
 from cyo_adventure.generation.allowlist import (
     ALLOWLIST_PROVIDERS,
     DEFAULT_ALLOWLIST,
@@ -29,15 +30,17 @@ def test_allowlist_providers_match_provider_name_literal() -> None:
     assert get_args(ProviderName) == ALLOWLIST_PROVIDERS
 
 
-def test_default_allowlist_has_six_seed_rows() -> None:
+def test_default_allowlist_has_nine_seed_rows() -> None:
     """The code constant matches the migrations' cumulative row count exactly.
 
     Was five until the Ollama retirement deleted the qwen2.5:14b row
     (supabase/migrations/20260818120000_retire_ollama_provider.sql), then six
     when D1 added the two DeepSeek rows
-    (supabase/migrations/20260823140000_align_allowlist_with_d1_lane_ruling.sql).
+    (supabase/migrations/20260823140000_align_allowlist_with_d1_lane_ruling.sql),
+    then nine when the amended ruling added three direct-anthropic rows
+    (supabase/migrations/20261225120000_permit_direct_anthropic_on_the_family_lane.sql).
     """
-    assert len(DEFAULT_ALLOWLIST) == 6
+    assert len(DEFAULT_ALLOWLIST) == 9
 
 
 def test_ollama_is_not_allowlistable() -> None:
@@ -95,20 +98,28 @@ def test_no_enabled_seed_row_names_a_provider_the_family_lane_forbids() -> None:
     assert not forbidden, f"enabled rows the family lane forbids: {forbidden}"
 
 
-def test_an_enabled_seed_naming_a_forbidden_provider_cannot_be_constructed() -> None:
+def test_an_enabled_seed_naming_a_forbidden_provider_cannot_be_constructed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The invariant above is refused at construction, not merely asserted after.
 
     The sibling test scans `DEFAULT_ALLOWLIST` and so can only fail where the
     suite runs. `__post_init__` fails at import instead, and `DEFAULT_ALLOWLIST`
     is a module-level literal, so an offending edit cannot reach a running
     process at all. This test covers the raise the sibling cannot reach,
-    because a passing `DEFAULT_ALLOWLIST` never enters that branch.
+    because a passing `DEFAULT_ALLOWLIST` never enters that branch. The lane list
+    is narrowed here because every provider the table may hold is on it today.
     """
+    monkeypatch.setattr(
+        allowlist_module, "FAMILY_LANE_PROVIDERS", frozenset({"openrouter"})
+    )
     with pytest.raises(ConfigurationError, match="family generation lane forbids"):
         AllowlistSeed("anthropic", "claude-sonnet-4-6", "direct", enabled=True)
 
 
-def test_a_disabled_seed_naming_a_forbidden_provider_is_allowed() -> None:
+def test_a_disabled_seed_naming_a_forbidden_provider_is_allowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """`enabled=False` is the sanctioned way to retire a row, so it must construct.
 
     Deleting the row instead is the trap: the seed migration's
@@ -116,6 +127,9 @@ def test_a_disabled_seed_naming_a_forbidden_provider_is_allowed() -> None:
     so a deleted row returns ENABLED on any replay. A guard that refused the
     disabled form would push an editor toward exactly that.
     """
+    monkeypatch.setattr(
+        allowlist_module, "FAMILY_LANE_PROVIDERS", frozenset({"openrouter"})
+    )
     seed = AllowlistSeed("anthropic", "claude-haiku-4-5", "withdrawn", enabled=False)
 
     assert seed.enabled is False
@@ -150,8 +164,24 @@ def test_the_ruled_fill_and_review_models_are_enabled_seed_rows() -> None:
     assert ("openrouter", "deepseek/deepseek-v4-flash") in enabled
 
 
-def test_the_direct_anthropic_rows_are_retained_but_disabled() -> None:
-    """The forbidden rows stay present and disabled rather than being deleted.
+def test_the_current_direct_anthropic_models_are_selectable() -> None:
+    """The amended ruling reaches the admin's picker, not only the worker.
+
+    Permitting the provider without an enabled row would leave the operator's
+    API key unusable from the app: the authoring-plan endpoint accepts only
+    pairs this table enables.
+    """
+    enabled = {
+        seed.model_id
+        for seed in DEFAULT_ALLOWLIST
+        if seed.provider == "anthropic" and seed.enabled
+    }
+
+    assert enabled == {"claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"}
+
+
+def test_the_superseded_direct_rows_are_retained_but_disabled() -> None:
+    """The rows withdrawn in August stay present and disabled, not deleted.
 
     Deleting them would be undone: `20260721230000_seed_provider_model_allowlist`
     inserts them with ``ON CONFLICT DO NOTHING``, which suppresses a re-insert
@@ -159,10 +189,13 @@ def test_the_direct_anthropic_rows_are_retained_but_disabled() -> None:
     replay of that seed, so disabling is the state that survives one, and it
     also leaves the admin UI able to show what was withdrawn.
     """
-    anthropic = [seed for seed in DEFAULT_ALLOWLIST if seed.provider == "anthropic"]
+    withdrawn = {
+        seed.model_id: seed.enabled
+        for seed in DEFAULT_ALLOWLIST
+        if seed.model_id in {"claude-sonnet-4-6", "claude-haiku-4-5"}
+    }
 
-    assert anthropic, "the direct-anthropic rows should still be described"
-    assert not any(seed.enabled for seed in anthropic)
+    assert withdrawn == {"claude-sonnet-4-6": False, "claude-haiku-4-5": False}
 
 
 # ---------------------------------------------------------------------------
@@ -170,18 +203,17 @@ def test_the_direct_anthropic_rows_are_retained_but_disabled() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_the_direct_anthropic_provider_is_outside_the_family_lane() -> None:
-    """The read-path lane tests are built on the "anthropic" literal.
+def test_the_family_lane_names_every_provider_the_table_may_hold() -> None:
+    """Written as a literal, so a change to the ruling has to be made twice.
 
-    `tests/integration/test_allowlist.py` writes "anthropic" out as a literal
-    rather than deriving it from `FAMILY_LANE_PROVIDERS`, because a test whose
-    expectation is computed from the constant the production code reads moves
-    with that constant and can never fail (`AL-591`). The cost of the literal
-    is that those tests go vacuous if the ruling ever changes; this assertion
-    is what fails loudly instead of letting them pass while proving nothing.
+    The expectation is spelled out rather than derived from the constant the
+    production code reads, because a derived one moves with it and can never
+    fail (`AL-591`). The other lane tests narrow the list with a monkeypatch to
+    have something to refuse; this one pins what the list really says.
     """
-    assert "anthropic" not in FAMILY_LANE_PROVIDERS
-    assert "openrouter" in FAMILY_LANE_PROVIDERS
+    assert (
+        frozenset({"mock", "anthropic", "openrouter", "modal"}) == FAMILY_LANE_PROVIDERS
+    )
 
 
 def test_the_read_path_lane_defaults_to_the_restrictive_lane() -> None:

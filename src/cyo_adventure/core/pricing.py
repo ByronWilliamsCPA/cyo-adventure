@@ -31,6 +31,10 @@ Refreshing is now a command rather than an act of archaeology::
 
     uv run python scripts/refresh_pricing.py
 
+That command covers the OpenRouter rows. The direct-Anthropic rows are read by
+hand from the vendor's pricing page, because the vendor publishes no price
+endpoint.
+
 A model promoted out of a vendor comparison must be added to that script's
 list at the same time it is added to the allowlist. Otherwise its calls price
 as unknown and every job that touches it reports incomplete again.
@@ -72,6 +76,7 @@ _TOKENS_PER_MTOK = Decimal(1_000_000)
 # string and a future edit cannot leave half the table pointing at a stale doc.
 _PHASE_2B = "docs/planning/yield-results/phase-2b-2026-06-22-analysis.md"
 _OPENROUTER_API = "https://openrouter.ai/api/v1/models (scripts/refresh_pricing.py)"
+_ANTHROPIC_PRICING = "https://platform.claude.com/docs/en/about-claude/pricing"
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +120,34 @@ class ModelPrice:
 # against, so an OpenRouter-routed Anthropic model keys off "openrouter" and
 # its slash-qualified id, not off "anthropic".
 _PRICES: dict[tuple[str, str], ModelPrice] = {
+    ("anthropic", "claude-opus-5-6"): ModelPrice(
+        input_usd_per_mtok=Decimal(4),
+        output_usd_per_mtok=Decimal(20),
+        as_of=date(2026, 12, 25),
+        source=_ANTHROPIC_PRICING,
+        note="read by hand from the vendor pricing page",
+    ),
+    ("anthropic", "claude-sonnet-5-6"): ModelPrice(
+        input_usd_per_mtok=Decimal(2),
+        output_usd_per_mtok=Decimal(10),
+        as_of=date(2026, 12, 25),
+        source=_ANTHROPIC_PRICING,
+        note="read by hand from the vendor pricing page",
+    ),
+    # #EDGE: payment: the vendor charges five times this for a prompt over
+    # 100,000 tokens, and this table holds one price per model. Every prompt this
+    # service sends today is far below that, so the lower tier is the true one.
+    # #VERIFY: re-read this row before sending a prompt that long to this model.
+    ("anthropic", "claude-haiku-5-5"): ModelPrice(
+        input_usd_per_mtok=Decimal("0.10"),
+        output_usd_per_mtok=Decimal("0.50"),
+        as_of=date(2026, 12, 25),
+        source=_ANTHROPIC_PRICING,
+        note=(
+            "read by hand from the vendor pricing page; the rate for prompts up "
+            "to 100,000 tokens (0.50 in / 2.50 out above that)"
+        ),
+    ),
     ("openrouter", "anthropic/claude-haiku-4.5"): ModelPrice(
         input_usd_per_mtok=Decimal(1),
         output_usd_per_mtok=Decimal(5),

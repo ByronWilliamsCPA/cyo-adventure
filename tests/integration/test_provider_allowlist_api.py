@@ -10,8 +10,8 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from cyo_adventure.api import provider_allowlist as allowlist_api
 from cyo_adventure.db.models import ProviderModelAllowlist, ProviderModelAllowlistAudit
-from cyo_adventure.generation.provider import FAMILY_LANE_PROVIDERS
 from tests.integration.conftest import Seed, auth
 
 if TYPE_CHECKING:
@@ -292,8 +292,8 @@ async def test_db_check_constraints_reject_invalid_values(
     """
     async with AsyncSession(engine) as session:
         # enabled=False and the named constraint are both load-bearing, and
-        # they work together. Since 20260823160000 an ENABLED row naming a
-        # provider outside {modal, openrouter} violates TWO CHECKs, and
+        # they work together. An ENABLED row naming a provider outside
+        # {anthropic, modal, openrouter} violates TWO CHECKs, and
         # Postgres reports only the first one it hits: with enabled=True it
         # reports ck_provider_model_allowlist_enabled_family_lane, so a bare
         # `raises(IntegrityError)` here would pass even if
@@ -342,6 +342,33 @@ async def test_db_check_constraints_reject_invalid_values(
 # own guard at the point untrusted admin input enters.
 
 
+@pytest.fixture
+def anthropic_unlisted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Take the direct Anthropic provider off the family list for one test.
+
+    Every provider the request schema accepts has been on the list since D1 was
+    amended on 2026-12-25, so the guard needs the list narrowed to have anything
+    to refuse. It stands in for a provider added later that nobody has ruled on.
+    """
+    monkeypatch.setattr(
+        allowlist_api, "FAMILY_LANE_PROVIDERS", frozenset({"openrouter", "modal"})
+    )
+
+
+async def test_an_admin_can_add_and_enable_a_direct_anthropic_model(
+    client: AsyncClient, seed: Seed
+) -> None:
+    """The amended ruling, at the boundary the admin actually uses."""
+    res = await client.post(
+        _URL,
+        json={"provider": "anthropic", "model_id": "claude-opus-5-6"},
+        headers=auth(seed.admin_token),
+    )
+
+    assert res.status_code == 201, res.text
+    assert res.json()["enabled"] is True
+
+
 async def _withdrawn_anthropic_row(engine: AsyncEngine) -> str:
     """Insert the disabled direct-anthropic row D1's migration leaves behind.
 
@@ -373,6 +400,7 @@ async def _withdrawn_anthropic_row(engine: AsyncEngine) -> str:
     return entry_id
 
 
+@pytest.mark.usefixtures("anthropic_unlisted")
 async def test_add_a_provider_the_family_lane_forbids_is_422(
     client: AsyncClient, seed: Seed, engine: AsyncEngine
 ) -> None:
@@ -380,17 +408,11 @@ async def test_add_a_provider_the_family_lane_forbids_is_422(
 
     ``add_allowlist_entry`` hardcodes ``enabled=True``, so a POST naming a
     provider outside ``FAMILY_LANE_PROVIDERS`` can only produce the exact
-    incoherence D1 exists to remove: a pair the admin dialog offers, the
+    incoherence the lane rule exists to remove: a pair the admin dialog offers, the
     authoring-plan endpoint accepts via ``is_enabled_allowlist_pair``, and
     ``build_provider(lane="family")`` then refuses at job time, so the
     configuration error arrives as a generation failure attributed to the job.
-
-    The precondition assertion is deliberate: if D1 is ever reversed and the
-    direct leg is readmitted to the family lane, this test should fail there
-    and say why, not silently keep asserting a rule that no longer holds.
     """
-    assert "anthropic" not in FAMILY_LANE_PROVIDERS
-
     res = await client.post(
         _URL,
         json={"provider": "anthropic", "model_id": "claude-sonnet-4-6"},
@@ -405,15 +427,16 @@ async def test_add_a_provider_the_family_lane_forbids_is_422(
     assert audits == []
 
 
+@pytest.mark.usefixtures("anthropic_unlisted")
 async def test_reenabling_a_provider_the_family_lane_forbids_is_422(
     client: AsyncClient, seed: Seed, engine: AsyncEngine
 ) -> None:
     """PUT cannot flip a withdrawn row back on.
 
-    The D1 migration disables the two direct-anthropic rows rather than
-    deleting them. Without a guard here, one PUT undoes that migration and
-    puts the pair back in front of ``is_enabled_allowlist_pair``, which is the
-    single read path the authoring-plan endpoint trusts.
+    A withdrawn row is disabled rather than deleted. Without a guard here, one
+    PUT undoes the withdrawal and puts the pair back in front of
+    ``is_enabled_allowlist_pair``, which is the single read path the
+    authoring-plan endpoint trusts.
     """
     entry_id = await _withdrawn_anthropic_row(engine)
 
@@ -432,13 +455,14 @@ async def test_reenabling_a_provider_the_family_lane_forbids_is_422(
     assert audits == []
 
 
+@pytest.mark.usefixtures("anthropic_unlisted")
 async def test_a_withdrawn_row_stays_editable_while_it_stays_disabled(
     client: AsyncClient, seed: Seed, engine: AsyncEngine
 ) -> None:
     """The rule is "may exist but may not be enabled", not "may not exist".
 
-    D1 still permits the direct leg for out-of-band admin content generation,
-    and the row has to remain expressible so the admin surface can show what
+    The rule is about family-triggered work only, and the row has to remain
+    expressible so the admin surface can show what
     was withdrawn. So a PUT that leaves the row disabled is a normal update:
     it succeeds, relabels the row, and audits itself like any other.
     """

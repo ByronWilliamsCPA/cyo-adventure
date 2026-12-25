@@ -231,10 +231,10 @@ describe('ProviderAllowlistPage', () => {
     renderPage()
     await screen.findByText('claude-sonnet-4-6')
 
-    // 'anthropic' is the provider the family lane forbids; 'openrouter' is
-    // permitted, so a fixture naming it would assert a response the backend
-    // can never produce (api/provider_allowlist.py returns 422 only for a
-    // provider outside FAMILY_LANE_PROVIDERS).
+    // Which provider is refused is the backend's decision
+    // (api/provider_allowlist.py, FAMILY_LANE_PROVIDERS), and today that list
+    // names all of them. What this pins is that whatever reason the server
+    // gives is the one the admin reads.
     await user.selectOptions(screen.getByLabelText('Provider'), 'anthropic')
     await user.type(screen.getByLabelText('Model id'), 'claude-sonnet-4-6')
     await user.click(screen.getByRole('button', { name: 'Add to allowlist' }))

@@ -314,6 +314,10 @@ MODEL_OUTPUT_CAPS: dict[str, int] = {
     # `openrouter_model`.
     "claude-sonnet-4-6": 128_000,
     "claude-haiku-4-5": 64_000,
+    # The direct models the allowlist enables for family jobs.
+    "claude-opus-5-6": 128_000,
+    "claude-sonnet-5-6": 128_000,
+    "claude-haiku-5-5": 128_000,
 }
 
 

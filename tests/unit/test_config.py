@@ -1339,6 +1339,30 @@ class TestAnthropicGenerationSettings:
         assert settings.anthropic_model == "claude-sonnet-4-6"
 
     @pytest.mark.unit
+    def test_the_anthropic_deadline_leaves_room_for_the_rest_of_the_job(self) -> None:
+        """One stalled call must not use up the whole job by itself.
+
+        A route-map job makes a plan call, then prose, then a check. If a single
+        call could run for the entire job timeout, one hung connection would
+        surface as the queue killing the worker instead of as a retried call.
+        """
+        from cyo_adventure.core.config import Settings
+
+        settings = Settings()
+
+        assert (
+            2 * settings.anthropic_timeout_seconds
+            < settings.generation_job_timeout_seconds
+        )
+
+    @pytest.mark.unit
+    def test_anthropic_effort_defaults_to_sending_nothing(self) -> None:
+        """An existing deployment's requests are unchanged by the new setting."""
+        from cyo_adventure.core.config import Settings
+
+        assert Settings().anthropic_effort == "default"
+
+    @pytest.mark.unit
     def test_anthropic_api_key_reads_unprefixed_env_var(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
