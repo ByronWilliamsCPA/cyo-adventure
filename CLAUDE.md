@@ -497,7 +497,7 @@ for current status and review the relevant planning documents and
 - [project-vision.md](docs/planning/project-vision.md) - Problem, solution, scope, success metrics (codename "Ariadne")
 - [tech-spec.md](docs/planning/tech-spec.md) - Architecture, data model, APIs, security
 - [roadmap.md](docs/planning/roadmap.md) - Phased implementation plan and current status
-- [adr/](docs/planning/adr/) - 29 architecture decision records (story format, client PWA,
+- [adr/](docs/planning/adr/) - 33 architecture decision records (story format, client PWA,
   frontier LLM generation, homelab-first deployment, mandatory human approval, in-house
   condition evaluator, raw-output retention, public App Store launch, Supabase platform,
   Modal review + gated generation, story-scale framework, Supabase CLI migrations,
@@ -655,6 +655,8 @@ FastAPI backend (src/cyo_adventure/)
    - story_requests/ intake: brief, screening, authoring plan, anchoring
    - generation/     staged LLM pipeline; providers/{anthropic,modal,openrouter,
                       fallback}; RQ queue.py + worker.py; skeleton catalog/matching
+                      route_map/ (ADR-033): plans a new story on a skeleton's bare
+                      layout, then checks every route through it
    - validator/      deterministic two-layer validation gate (topology, safety,
                       reading level, band profile) before anything reaches a human
    - moderation/      safety classifiers, fidelity review, repair, thresholds
@@ -756,7 +758,8 @@ src/cyo_adventure/
 │                            # evaluator, schema_export.py
 ├── story_requests/          # brief.py, screening.py, authoring_plan.py, anchoring.py
 ├── generation/               # orchestrator, providers/, queue.py + worker.py (RQ),
-│                            # skeleton catalog + matching, prompt templates
+│                            # skeleton catalog + matching, prompt templates,
+│                            # route_map/ (ADR-033: new story on a bare layout)
 ├── validator/                # layer1/layer2 gate, topology, safety, reading_level,
 │                            # band_profile, series, walk, policy, report
 ├── moderation/               # classifiers, fidelity_review, pipeline, repair,
@@ -810,7 +813,7 @@ frontend/                    # React 19 + Vite + TS app (own package.json)
     └── hooks/                  # useApi, useOnlineStatus, useReplayOnReconnect, ...
 
 docs/
-├── planning/                # Vision, tech-spec, roadmap, 29 ADRs, workstream docs
+├── planning/                # Vision, tech-spec, roadmap, 33 ADRs, workstream docs
 └── architecture/            # System overview, data model, deployment, generation
                               # pipeline, story skeletons, user journeys, diagrams
 ```
