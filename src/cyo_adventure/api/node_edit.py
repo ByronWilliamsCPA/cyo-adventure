@@ -91,6 +91,7 @@ from cyo_adventure.db.models import ChildProfile, Storybook, StorybookVersion
 from cyo_adventure.events import Actor, EventType, record_event
 from cyo_adventure.generation.guarded import PiiGuardedProvider
 from cyo_adventure.generation.pii import PiiContext, assert_prompt_pii_safe
+from cyo_adventure.generation.route_map.report import carry_over
 from cyo_adventure.moderation.classifiers import run_classifiers
 from cyo_adventure.moderation.personalizable_slots import (
     PersonalizableSlots,
@@ -807,7 +808,11 @@ async def edit_node(
 
     # Serialized once and reused by the response projection below, so the
     # persisted column and the returned surface cannot drift apart.
-    validation_report = gate_result.report.to_dict()
+    validation_report = carry_over(
+        version_row.validation_report,
+        gate_result.report.to_dict(),
+        rewritten=node_id,
+    )
 
     version_row.blob = new_blob
     version_row.validation_report = validation_report

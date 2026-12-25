@@ -1016,6 +1016,18 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Pages the route check says do not fit a route. Full width, under its label. */
+.review-measures__slips {
+  flex-basis: 100%;
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+.review-measures__quote {
+  display: block;
+  font-style: italic;
+}
+
 /* Moderation verdict strip under the title (summary badges + finding count). */
 .review-summary {
   display: flex;

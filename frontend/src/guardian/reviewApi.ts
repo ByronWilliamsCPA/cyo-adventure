@@ -19,6 +19,7 @@ import type {
   FindingSeverity,
   FindingView as GeneratedFindingView,
   GenerationMeasuresView,
+  RouteCheckView,
   SafetyConcernCount,
 } from '../client/types.gen'
 
@@ -39,6 +40,7 @@ export type {
   ContentFlags,
   FindingSeverity,
   GenerationMeasuresView,
+  RouteCheckView,
   SafetyConcernCount,
 }
 

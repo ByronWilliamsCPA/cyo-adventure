@@ -427,6 +427,15 @@ async def test_prose_edit_applies_body_and_choice_label() -> None:
             },
         }
     )
+    version_row.validation_report = {
+        "route_map": {
+            "map": "a-layout",
+            "slips_left": [
+                {"page": _NODE_ID, "why": "goes"},
+                {"page": "n_clearing_fork", "why": "stays"},
+            ],
+        }
+    }
     session = AsyncMock(spec=AsyncSession)
     _wire_session(session, story=story, version_row=version_row, child_names=["Ada"])
     ctx = _ctx("admin", session)
@@ -447,8 +456,14 @@ async def test_prose_edit_applies_body_and_choice_label() -> None:
     assert edited_choice["target"] == "n_clearing_fork"
     assert len(edited["choices"]) == 2
 
-    # The refreshed gate report was persisted.
+    # The refreshed gate report was persisted, and what the route check recorded
+    # was kept, except for the page whose words were just replaced.
     assert version_row.validation_report is not None
+    assert "findings" in version_row.validation_report
+    assert version_row.validation_report["route_map"] == {
+        "map": "a-layout",
+        "slips_left": [{"page": "n_clearing_fork", "why": "stays"}],
+    }
 
     # Moderation report merge: stale same-node finding dropped, fresh one in
     # its place; unrelated-node and whole-story findings survive untouched.

@@ -73,6 +73,12 @@ from cyo_adventure.generation.persistence import StorybookParams, persist_storyb
 from cyo_adventure.generation.pii import PiiContext
 from cyo_adventure.generation.prompts import build_differentiation_directive
 from cyo_adventure.generation.provider import build_provider
+from cyo_adventure.generation.route_map.job import (
+    RouteMapOrder,
+    is_route_map_job,
+    make_route_map_book,
+    stage_providers,
+)
 from cyo_adventure.generation.series_link import (
     embed_series_block,
     link_series_position,
@@ -114,6 +120,7 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from cyo_adventure.generation.provider import GenerationProvider
+    from cyo_adventure.generation.route_map.providers import RouteMapProviders
     from cyo_adventure.story_requests.interpretation import RequestInterpretation
     from cyo_adventure.storybook.theme_contract import ThemeContract
 
@@ -2457,7 +2464,18 @@ async def run_generation_job(
                 if isinstance(job_row.authoring_metadata, dict)
                 else None
             )
-            if effective_provider is None:
+            # Created before any provider, so that a route-map job's three stages
+            # share it. The concurrency note below says why it must live here.
+            ledger = UsageLedger()
+            stages: RouteMapProviders | None = None
+            if authoring is not None and is_route_map_job(authoring):
+                stages = stage_providers(
+                    _default_settings, authoring, ledger, injected=provider
+                )
+                # The writing stage wrote every word a child will read, so it is
+                # the one the book is labeled with and moderation repairs with.
+                effective_provider = stages.prose
+            elif effective_provider is None:
                 # #CRITICAL: security: every job this worker runs was created
                 # by a guardian for a family, either from a story request or
                 # from the legacy concept intake (api/generation.py's
@@ -2480,8 +2498,8 @@ async def run_generation_job(
                     model_override=_authoring_model_override(authoring),
                     lane="family",
                 )
-            # #CRITICAL: concurrency: the ledger is created HERE, once per job,
-            # and never module-level. The RQ worker runs jobs concurrently, and
+            # #CRITICAL: concurrency: the ledger is created in this function, once
+            # per job, and never module-level. The RQ worker runs jobs concurrently, and
             # a shared accumulator would bill one family's story to another
             # job's row. Wrapping the resolved provider (rather than metering
             # inside each adapter) is what makes this structural: from this
@@ -2495,9 +2513,8 @@ async def run_generation_job(
             # #VERIFY: tests/unit/test_worker.py::TestProviderAccounting::
             # test_two_jobs_do_not_share_a_ledger and
             # tests/unit/test_metered.py::test_two_wrappers_do_not_share_a_ledger.
-            effective_provider = MeteredProvider(
-                effective_provider, ledger=UsageLedger()
-            )
+            if stages is None:
+                effective_provider = MeteredProvider(effective_provider, ledger=ledger)
             concept_row, brief, pii = await _load_concept_and_pii(
                 session, job_row, effective_provider=effective_provider
             )
@@ -2536,6 +2553,19 @@ async def run_generation_job(
                             prep_model=job_row.model,
                             name_personalization_enabled=name_personalization_enabled,
                         )
+                    )
+                elif stages is not None and authoring is not None:
+                    outcome = await make_route_map_book(
+                        session,
+                        _default_settings,
+                        RouteMapOrder(
+                            job_id=job_id,
+                            family_id=concept_row.family_id,
+                            authoring=authoring,
+                            brief=brief,
+                            pii=pii,
+                            providers=stages,
+                        ),
                     )
                 else:
                     outcome = await generate_story(brief, effective_provider, pii)

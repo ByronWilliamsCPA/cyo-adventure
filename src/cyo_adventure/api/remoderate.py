@@ -182,6 +182,7 @@ from cyo_adventure.events import ADMIN_ACTOR_ROLE, Actor, EventType, record_even
 from cyo_adventure.generation.import_story import IMPORT_PROVIDER
 from cyo_adventure.generation.pii import PiiContext
 from cyo_adventure.generation.provider import build_provider
+from cyo_adventure.generation.route_map.report import carry_over
 from cyo_adventure.moderation.personalizable_slots import (
     PERSONALIZABLE_SLOTS_UNSET,
     PersonalizableSlotsArg,
@@ -197,13 +198,17 @@ from cyo_adventure.utils.logging import get_logger
 from cyo_adventure.validator.gate import run_fill_gate
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from sqlalchemy.ext.asyncio import AsyncSession
 
     from cyo_adventure.core.config import Settings
     from cyo_adventure.validator.gate import GateResult
 
 
-def _fresh_validation_report(gate_result: GateResult) -> dict[str, object]:
+def _fresh_validation_report(
+    gate_result: GateResult, previous: Mapping[str, object] | None
+) -> dict[str, object]:
     """Build the stored ``validation_report`` payload from a gate result.
 
     Mirrors ``generation/worker.py``'s composition so the admin review surface
@@ -212,6 +217,8 @@ def _fresh_validation_report(gate_result: GateResult) -> dict[str, object]:
 
     Args:
         gate_result: The result of a :func:`run_fill_gate` call over the blob.
+        previous: The stored report being replaced, whose route-map block (if it
+            has one) is kept.
 
     Returns:
         dict[str, object]: The report dict, carrying its ``gate_context``.
@@ -226,7 +233,7 @@ def _fresh_validation_report(gate_result: GateResult) -> dict[str, object]:
     # test_remoderation_stamps_the_gate_context_on_the_stored_report.
     report: dict[str, object] = dict(gate_result.report.to_dict())
     report["gate_context"] = gate_result.context
-    return report
+    return carry_over(previous, report)
 
 
 def _allow_repair_for(status: str) -> bool:
@@ -771,7 +778,8 @@ async def remoderate_storybook_version(
     # #VERIFY: tests/unit/test_gate_capacity_limiter.py::
     # test_both_gate_call_sites_share_one_limiter inspects this module.
     version_row.validation_report = _fresh_validation_report(
-        await run_sync(run_fill_gate, version_row.blob, limiter=gate_limiter())
+        await run_sync(run_fill_gate, version_row.blob, limiter=gate_limiter()),
+        version_row.validation_report,
     )
 
     prior_reviewer_independent = _prior_reviewer_independent(
@@ -974,7 +982,8 @@ async def remoderate_storybook_version(
         # #VERIFY: tests/unit/test_gate_capacity_limiter.py::
         # test_both_gate_call_sites_share_one_limiter.
         version_row.validation_report = _fresh_validation_report(
-            await run_sync(run_fill_gate, version_row.blob, limiter=gate_limiter())
+            await run_sync(run_fill_gate, version_row.blob, limiter=gate_limiter()),
+            version_row.validation_report,
         )
 
     overall_verdict, verdict_counts, structural_count, coverage_complete = (

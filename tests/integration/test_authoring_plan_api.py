@@ -13,7 +13,11 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import select
 
-from cyo_adventure.db.models import GenerationJob, ProviderModelAllowlist
+from cyo_adventure.db.models import (
+    GenerationJob,
+    ProviderModelAllowlist,
+    StorybookVersion,
+)
 from cyo_adventure.generation import allowlist as allowlist_module
 from cyo_adventure.generation import worker as worker_module
 from cyo_adventure.generation.fidelity import parse_fill_directive
@@ -22,6 +26,7 @@ from cyo_adventure.generation.skeleton import load_skeleton
 from cyo_adventure.generation.skeleton_match import candidates_for_cell
 from cyo_adventure.generation.worker import run_generation_job
 from tests.integration.conftest import Seed, auth
+from tests.unit.route_map_fakes import ScriptedAuthor, slip
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -758,3 +763,107 @@ async def test_traversing_or_oversized_skeleton_slug_is_422_before_job(
     # Neither rejected request created a job: the 422 fires before persistence.
     async with sessions() as session:
         assert (await session.execute(select(GenerationJob))).first() is None
+
+
+async def _young_request_id(client: AsyncClient, seed: Seed, length: str) -> str:
+    """Create and approve a request in the 8-11 cell, which has usable layouts."""
+    created = await client.post(
+        _CREATE,
+        json={
+            "profile_id": str(seed.child_profile_id),
+            "request_text": "a goat who runs a ferry",
+        },
+        headers=auth(seed.guardian_token),
+    )
+    req_id = created.json()["id"]
+    approved = await client.post(
+        f"{_CREATE}/{req_id}/approve",
+        headers=auth(seed.admin_token),
+        json={"age_band": "8-11", "length": length, "narrative_style": "prose"},
+    )
+    assert approved.status_code == 200, approved.text
+    return req_id
+
+
+async def test_route_map_plan_is_run_and_the_book_can_be_reviewed(
+    client: AsyncClient, seed: Seed, sessions: async_sessionmaker[AsyncSession]
+) -> None:
+    """ADR-030, end to end: plan, run, save, and show the reviewer the result."""
+    req_id = await _young_request_id(client, seed, "short")
+
+    planned = await client.post(
+        f"{_CREATE}/{req_id}/authoring-plan",
+        headers=auth(seed.admin_token),
+        json={
+            "method": "route_map",
+            "mechanism": "automated_provider",
+            "prep_model": "planner",
+            "provider": _LANE_OK_PROVIDER,
+            "model": _LANE_OK_MODEL,
+            "prose_provider": _LANE_OK_PROVIDER,
+            "prose_model": _LANE_OK_MODEL,
+        },
+    )
+
+    assert planned.status_code in (200, 201), planned.text
+    body = planned.json()
+    assert body["method"] == "route_map"
+    assert body["skeleton_slug"] in {
+        entry["slug"] for entry in body["skeleton_alternatives"]
+    }
+
+    def check(_prompt: str, _nth: int) -> str:
+        return json.dumps({"slips": [slip("P02")]})
+
+    author = ScriptedAuthor(check=check)
+    await run_generation_job(
+        uuid.UUID(body["job_id"]),
+        provider=author,
+        session_factory=_make_session_factory(sessions),
+    )
+
+    async with sessions() as session:
+        job = await session.get(GenerationJob, uuid.UUID(body["job_id"]))
+        assert job is not None
+        version = await session.get(StorybookVersion, (job.storybook_id, 1))
+        assert version is not None
+    assert job.status == "needs_review"
+    assert job.authoring_metadata is not None
+    assert job.authoring_metadata["route_map_slug"] == body["skeleton_slug"]
+    assert "skeleton_slug" not in job.authoring_metadata
+    assert job.model == author.model
+    assert job.provider_call_count is not None
+    assert job.provider_call_count >= len(author.calls)
+    assert version.skeleton_slug is None
+    assert version.blob["title"] == "The Goat Ferry"
+
+    surface = await client.get(
+        f"/api/v1/storybooks/{job.storybook_id}/review",
+        headers=auth(seed.admin_token),
+    )
+
+    assert surface.status_code == 200, surface.text
+    route_check = surface.json()["generation_measures"]["route_check"]
+    assert route_check["result"] == "slips_left"
+    assert route_check["slips"][0]["node_id"] == "P02"
+
+
+async def test_route_map_plan_for_a_cell_without_layouts_says_what_to_do(
+    client: AsyncClient, seed: Seed
+) -> None:
+    req_id = await _young_request_id(client, seed, "long")
+
+    planned = await client.post(
+        f"{_CREATE}/{req_id}/authoring-plan",
+        headers=auth(seed.admin_token),
+        json={
+            "method": "route_map",
+            "mechanism": "automated_provider",
+            "prep_model": "planner",
+            "provider": _LANE_OK_PROVIDER,
+            "model": _LANE_OK_MODEL,
+        },
+    )
+
+    assert planned.status_code == 422, planned.text
+    assert "Use skeleton_fill" in planned.text

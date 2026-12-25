@@ -1557,6 +1557,29 @@ async def test_remoderation_refreshes_the_stored_validation_report(
     assert version_row.validation_report == _expected_validation_report(_blob())
 
 
+@pytest.mark.asyncio
+async def test_remoderation_keeps_what_the_route_check_recorded(
+    mock_async_session: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The validator cannot re-derive the route-map block, so it is carried over.
+
+    Later books read the story card in it, and a reviewer the slips; dropping it
+    here would lose both for good.
+    """
+    block = {"map": "a-layout", "check": "clean", "card": {"premise": "p"}}
+    version_row = _version_row()
+    version_row.validation_report = {"ok": True, "route_map": block}
+    _wire_session(mock_async_session, _story(), version_row)
+    monkeypatch.setattr(remoderate_api, "run_moderation_pipeline", AsyncMock())
+
+    await remoderate_api.trigger_remoderate("s1", 1, _ctx(_ADMIN, mock_async_session))
+
+    assert version_row.validation_report == {
+        **_expected_validation_report(_blob()),
+        "route_map": block,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Auto-repair forks on status; the slot contract comes from the version
 # ---------------------------------------------------------------------------

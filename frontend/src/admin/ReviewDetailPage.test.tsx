@@ -894,6 +894,59 @@ describe('ReviewDetailPage', () => {
       expect(screen.getByText(/below the fill floor/i)).toBeInTheDocument()
     })
 
+    describe('for a book on a route map', () => {
+      async function measuresText(routeCheck: object | null) {
+        mockGet.mockResolvedValue({
+          data: {
+            ...SURFACE,
+            generation_measures: {
+              fill_rate: 1,
+              fill_rate_floor: 0.6,
+              fill_rate_downgrade: false,
+              safety_concerns: [],
+              route_check: routeCheck,
+            },
+          },
+        })
+        renderAt('s1')
+        await screen.findByRole('heading', { name: 'What the automated gate measured' })
+        return document.getElementById('generation-measures')?.textContent ?? ''
+      }
+
+      it('names each page that does not fit a route to it', async () => {
+        const text = await measuresText({
+          result: 'slips_left',
+          slips: [
+            { node_id: 'P02', problem: 'Pip is not here yet', quote: 'Pip waves' },
+            { node_id: 'P05', problem: 'A lamp is lit twice', quote: '', confuses_reader: false },
+          ],
+        })
+        expect(text).toContain('P02: Pip is not here yetPip waves')
+        expect(text).toContain('P05: A lamp is lit twice (a small one)')
+        expect(screen.getByText('Read the routes')).toBeInTheDocument()
+      })
+
+      it('says when every page it named has since been edited', async () => {
+        const text = await measuresText({ result: 'slips_left', slips: [] })
+        expect(text).toContain('has been edited since')
+      })
+
+      it('never reads as checked when nobody followed the routes', async () => {
+        const text = await measuresText({ result: 'not_run' })
+        expect(text).toContain('Nobody has followed the routes')
+        expect(screen.getByText('Read the routes')).toBeInTheDocument()
+      })
+
+      it('raises no flag for a clean book', async () => {
+        expect(await measuresText({ result: 'clean', slips: [] })).toContain('nothing was found')
+        expect(screen.queryByText('Read the routes')).not.toBeInTheDocument()
+      })
+
+      it('says nothing for a book made any other way', async () => {
+        expect(await measuresText(null)).not.toContain('Route check')
+      })
+    })
+
     it('rolls up the moderation gate concerns with their counts', async () => {
       mockGet.mockResolvedValue({
         data: {

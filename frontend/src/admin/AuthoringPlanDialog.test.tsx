@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { AxiosError, type AxiosResponse } from 'axios'
 import { describe, expect, it, vi } from 'vitest'
 
 import { AuthoringPlanDialog } from './AuthoringPlanDialog'
@@ -208,5 +209,100 @@ describe('AuthoringPlanDialog', () => {
       )
     ).toBeInTheDocument()
     expect(onClose).not.toHaveBeenCalled()
+  })
+
+  describe('on a route map', () => {
+    function renderDialog(onSubmit = vi.fn().mockResolvedValue(undefined)) {
+      render(
+        <AuthoringPlanDialog
+          request={REQUEST}
+          allowlistRows={ALLOWLIST_ROWS}
+          onSubmit={onSubmit}
+          onClose={vi.fn()}
+        />
+      )
+      return onSubmit
+    }
+
+    it('asks for a planning model, and sends it as the prep model too', async () => {
+      const user = userEvent.setup()
+      const onSubmit = renderDialog()
+      await user.click(screen.getByRole('radio', { name: 'New story on a route map' }))
+
+      expect(screen.getByRole('radio', { name: /cyo-author skill/ })).toBeDisabled()
+      expect(screen.queryByLabelText('Prep model')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Create plan' })).toBeDisabled()
+      await user.selectOptions(screen.getByLabelText('Planning provider'), 'anthropic')
+      await user.selectOptions(screen.getByLabelText('Planning model'), 'claude-sonnet-4-6')
+      await user.click(screen.getByRole('button', { name: 'Create plan' }))
+
+      await waitFor(() =>
+        expect(onSubmit).toHaveBeenCalledWith({
+          method: 'route_map',
+          mechanism: 'automated_provider',
+          prep_model: 'claude-sonnet-4-6',
+          provider: 'anthropic',
+          model: 'claude-sonnet-4-6',
+        })
+      )
+    })
+
+    it('sends a second model for the pages once both halves are chosen', async () => {
+      const user = userEvent.setup()
+      const onSubmit = renderDialog()
+      await user.click(screen.getByRole('radio', { name: 'New story on a route map' }))
+      await user.selectOptions(screen.getByLabelText('Planning provider'), 'anthropic')
+      await user.selectOptions(screen.getByLabelText('Planning model'), 'claude-sonnet-4-6')
+      await user.selectOptions(screen.getByLabelText('Writing provider (optional)'), 'modal')
+      expect(screen.getByRole('button', { name: 'Create plan' })).toBeDisabled()
+      await user.selectOptions(screen.getByLabelText('Writing model'), 'google/gemma-4-26b-a4b-it')
+      await user.type(
+        screen.getByLabelText('Route map from skeleton (optional)'),
+        'the-cave-of-echoes'
+      )
+      await user.click(screen.getByRole('button', { name: 'Create plan' }))
+
+      await waitFor(() =>
+        expect(onSubmit).toHaveBeenCalledWith(
+          expect.objectContaining({
+            prose_provider: 'modal',
+            prose_model: 'google/gemma-4-26b-a4b-it',
+            skeleton_slug: 'the-cave-of-echoes',
+          })
+        )
+      )
+    })
+
+    it('leaves the writing model out when the method changes afterwards', async () => {
+      const user = userEvent.setup()
+      const onSubmit = renderDialog()
+      await user.click(screen.getByRole('radio', { name: 'New story on a route map' }))
+      await user.selectOptions(screen.getByLabelText('Planning provider'), 'anthropic')
+      await user.selectOptions(screen.getByLabelText('Planning model'), 'claude-sonnet-4-6')
+      await user.selectOptions(screen.getByLabelText('Writing provider (optional)'), 'modal')
+      await user.click(screen.getByRole('radio', { name: 'Fresh generation' }))
+      await user.type(screen.getByLabelText('Prep model'), 'anything')
+      await user.click(screen.getByRole('button', { name: 'Create plan' }))
+
+      await waitFor(() => expect(onSubmit).toHaveBeenCalled())
+      expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('prose_provider')
+    })
+
+    it('shows the reason the server gives when no route map fits the request', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const reason = "no route map available for band '16+'. Use skeleton_fill."
+      const refusal = new AxiosError('refused', '422', undefined, undefined, {
+        status: 422,
+        data: { message: reason },
+      } as AxiosResponse)
+      const user = userEvent.setup()
+      renderDialog(vi.fn().mockRejectedValue(refusal))
+      await user.click(screen.getByRole('radio', { name: 'New story on a route map' }))
+      await user.selectOptions(screen.getByLabelText('Planning provider'), 'anthropic')
+      await user.selectOptions(screen.getByLabelText('Planning model'), 'claude-sonnet-4-6')
+      await user.click(screen.getByRole('button', { name: 'Create plan' }))
+
+      expect(await screen.findByText(reason)).toBeInTheDocument()
+    })
   })
 })

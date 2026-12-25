@@ -26,6 +26,7 @@ import {
   makeReviewApi,
   type FindingView,
   type GenerationMeasuresView,
+  type RouteCheckView,
   type ReviewSurface,
   type SendBackReasonCode,
   type Visibility,
@@ -116,6 +117,50 @@ function asPercent(rate: number | null | undefined): string | null {
  * clean bill from a check that never ran. The safety roll-up comes from the
  * moderation gate, which does run.
  */
+const ROUTE_CHECK_COPY: Record<RouteCheckView['result'], string> = {
+  clean: 'Every route was followed and nothing was found wrong.',
+  mended: 'Every route was followed, and what was found wrong has been rewritten.',
+  slips_left: 'These pages still do not fit a route that leads to them.',
+  not_confirmed: 'Pages were rewritten after the check and have not been followed again.',
+  not_run: 'Nobody has followed the routes of this book yet. Read more than one before approving.',
+}
+
+/**
+ * What the route check of a route-map book found (ADR-030). The usual gate looks
+ * at pages one at a time, so a page that mentions someone the reader never met
+ * on this route passes it. This is the only place a reviewer is told.
+ */
+function RouteCheckItem({ check }: { check: RouteCheckView }) {
+  const slips = check.slips ?? []
+  const settled = check.result === 'slips_left' && slips.length === 0
+  return (
+    <li className="review-measures__item">
+      <span className="review-measures__label">Route check</span>
+      <span>
+        {settled
+          ? 'Every page the check named has been edited since. The routes were not followed again.'
+          : ROUTE_CHECK_COPY[check.result]}
+      </span>
+      {check.result === 'clean' || check.result === 'mended' ? null : (
+        <FlagBadge tone="flag" label="Read the routes" />
+      )}
+      {slips.length > 0 ? (
+        <ul className="review-measures__slips">
+          {slips.map((slip, index) => (
+            <li key={`${slip.node_id}-${index}`}>
+              <strong>{slip.node_id}</strong>: {slip.problem}
+              {slip.quote ? <q className="review-measures__quote">{slip.quote}</q> : null}
+              {slip.confuses_reader === false ? (
+                <span className="cyo-text-muted"> (a small one)</span>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </li>
+  )
+}
+
 function GenerationMeasuresBlock({ measures }: { measures: GenerationMeasuresView }) {
   const rate = asPercent(measures.fill_rate)
   const floor = asPercent(measures.fill_rate_floor)
@@ -173,6 +218,7 @@ function GenerationMeasuresBlock({ measures }: { measures: GenerationMeasuresVie
             </>
           )}
         </li>
+        {measures.route_check ? <RouteCheckItem check={measures.route_check} /> : null}
       </ul>
     </div>
   )

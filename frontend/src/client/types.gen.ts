@@ -502,12 +502,17 @@ export type AuditListView = {
  * hyphens) so a path-traversal string can never reach the filesystem path
  * builders; the DB provenance column is String(120), so the length is capped
  * to match.
+ *
+ * ``method='route_map'`` (ADR-030) plans a new story on a skeleton's bare
+ * layout. There ``provider``/``model`` plan and check the book,
+ * ``prose_provider``/``prose_model`` optionally name a second allowlisted pair
+ * that writes its pages, and ``skeleton_slug`` picks the layout.
  */
 export type AuthoringPlanRequest = {
     /**
      * Method
      */
-    method: 'skeleton_fill' | 'fresh_generation';
+    method: 'skeleton_fill' | 'fresh_generation' | 'route_map';
     /**
      * Mechanism
      */
@@ -524,6 +529,14 @@ export type AuthoringPlanRequest = {
      * Model
      */
     model?: string | null;
+    /**
+     * Prose Provider
+     */
+    prose_provider?: 'anthropic' | 'openrouter' | 'modal' | null;
+    /**
+     * Prose Model
+     */
+    prose_model?: string | null;
     /**
      * Review Stage1 Model
      */
@@ -559,7 +572,7 @@ export type AuthoringPlanResponse = {
     /**
      * Method
      */
-    method: 'skeleton_fill' | 'fresh_generation';
+    method: 'skeleton_fill' | 'fresh_generation' | 'route_map';
     /**
      * Mechanism
      */
@@ -2188,6 +2201,8 @@ export type GenerationJobResponse = {
  * most frequent first. Pipeline-structural findings ("the reviewer
  * was unavailable") are excluded: they describe the run, not the
  * book.
+ * route_check: What the route check found, or ``None`` for a book that was
+ * not written on a route map.
  */
 export type GenerationMeasuresView = {
     /**
@@ -2206,6 +2221,7 @@ export type GenerationMeasuresView = {
      * Safety Concerns
      */
     safety_concerns?: Array<SafetyConcernCount>;
+    route_check?: RouteCheckView | null;
 };
 
 /**
@@ -4655,6 +4671,59 @@ export type Ring2ConsentView = {
      * Revoked At
      */
     revoked_at: string | null;
+};
+
+/**
+ * RouteCheckView
+ *
+ * What the route check of a route-map book concluded (ADR-030).
+ *
+ * Attributes:
+ * result: ``clean`` and ``mended`` mean nothing is known to be wrong;
+ * ``slips_left`` lists what is; ``not_confirmed`` means pages were
+ * mended and never read again; ``not_run`` means nobody has followed
+ * this book's routes yet.
+ * slips: What is still believed to be wrong.
+ */
+export type RouteCheckView = {
+    /**
+     * Result
+     */
+    result: 'clean' | 'mended' | 'slips_left' | 'not_confirmed' | 'not_run';
+    /**
+     * Slips
+     */
+    slips?: Array<RouteSlipView>;
+};
+
+/**
+ * RouteSlipView
+ *
+ * One page that does not fit a route leading to it.
+ *
+ * Attributes:
+ * node_id: The page.
+ * problem: What is wrong, in the checking editor's words.
+ * quote: The words at fault, or an empty string.
+ * confuses_reader: Whether a child would stop and wonder.
+ */
+export type RouteSlipView = {
+    /**
+     * Node Id
+     */
+    node_id: string;
+    /**
+     * Problem
+     */
+    problem: string;
+    /**
+     * Quote
+     */
+    quote?: string;
+    /**
+     * Confuses Reader
+     */
+    confuses_reader?: boolean;
 };
 
 /**

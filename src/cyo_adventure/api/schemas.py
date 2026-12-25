@@ -1226,7 +1226,7 @@ class FamilyUpdateBody(BaseModel):
     status: FamilyStatus | None = None
 
 
-AuthoringMethod = Literal["skeleton_fill", "fresh_generation"]
+AuthoringMethod = Literal["skeleton_fill", "fresh_generation", "route_map"]
 AuthoringMechanism = Literal["skill", "automated_provider"]
 # The generation backends an admin may name. Mirrors the
 # ck_provider_model_allowlist_provider CHECK constraint and
@@ -1259,6 +1259,11 @@ class AuthoringPlanRequest(BaseModel):
     hyphens) so a path-traversal string can never reach the filesystem path
     builders; the DB provenance column is String(120), so the length is capped
     to match.
+
+    ``method='route_map'`` (ADR-030) plans a new story on a skeleton's bare
+    layout. There ``provider``/``model`` plan and check the book,
+    ``prose_provider``/``prose_model`` optionally name a second allowlisted pair
+    that writes its pages, and ``skeleton_slug`` picks the layout.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -1268,6 +1273,10 @@ class AuthoringPlanRequest(BaseModel):
     prep_model: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     provider: ProviderName | None = None
     model: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None
+    ) = None
+    prose_provider: ProviderName | None = None
+    prose_model: (
         Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None
     ) = None
     review_stage1_model: str | None = None
@@ -1287,16 +1296,16 @@ class AuthoringPlanRequest(BaseModel):
 
     @model_validator(mode="after")
     def _skill_requires_skeleton_fill(self) -> AuthoringPlanRequest:
-        """Reject the one illegal method/mechanism pairing at the type boundary.
+        """Reject the illegal method/mechanism pairings at the type boundary.
 
         The ``skill`` mechanism means a human runs the cyo-author skill to fill
         an existing skeleton, so it is only meaningful with
-        ``method='skeleton_fill'``. Encoding this here makes the illegal
-        ``fresh_generation`` + ``skill`` state unrepresentable rather than
+        ``method='skeleton_fill'``. Encoding this here makes ``skill`` with any
+        other method unrepresentable rather than
         relying on a downstream runtime guard, and FastAPI rejects it as a 422
         before it ever reaches ``build_authoring_plan``.
         """
-        if self.method == "fresh_generation" and self.mechanism == "skill":
+        if self.method != "skeleton_fill" and self.mechanism == "skill":
             msg = "mechanism='skill' requires method='skeleton_fill'"
             raise ValueError(msg)
         return self
@@ -1327,6 +1336,22 @@ class AuthoringPlanRequest(BaseModel):
                 raise ValueError(msg)
         elif self.provider is not None or self.model is not None:
             msg = "provider/model are only valid when mechanism='automated_provider'"
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _prose_pair_belongs_to_a_route_map(self) -> AuthoringPlanRequest:
+        """Accept a second model only where something would use it, and whole.
+
+        Only a route-map job has a separate writing stage. Rejecting the pair
+        elsewhere, and half a pair anywhere, keeps an admin from believing a
+        model was used that never ran.
+        """
+        if (self.prose_provider is None) != (self.prose_model is None):
+            msg = "prose_provider and prose_model must be given together"
+            raise ValueError(msg)
+        if self.prose_provider is not None and self.method != "route_map":
+            msg = "prose_provider/prose_model are only valid when method='route_map'"
             raise ValueError(msg)
         return self
 
@@ -2073,6 +2098,37 @@ class SafetyConcernCount(BaseModel):
     count: int = Field(ge=1)
 
 
+class RouteSlipView(BaseModel):
+    """One page that does not fit a route leading to it.
+
+    Attributes:
+        node_id: The page.
+        problem: What is wrong, in the checking editor's words.
+        quote: The words at fault, or an empty string.
+        confuses_reader: Whether a child would stop and wonder.
+    """
+
+    node_id: str
+    problem: str
+    quote: str = ""
+    confuses_reader: bool = True
+
+
+class RouteCheckView(BaseModel):
+    """What the route check of a route-map book concluded (ADR-030).
+
+    Attributes:
+        result: ``clean`` and ``mended`` mean nothing is known to be wrong;
+            ``slips_left`` lists what is; ``not_confirmed`` means pages were
+            mended and never read again; ``not_run`` means nobody has followed
+            this book's routes yet.
+        slips: What is still believed to be wrong.
+    """
+
+    result: Literal["clean", "mended", "slips_left", "not_confirmed", "not_run"]
+    slips: list[RouteSlipView] = Field(default_factory=list)
+
+
 class GenerationMeasuresView(BaseModel):
     """What the automated gate measured, for the human gate that follows (R-2).
 
@@ -2101,12 +2157,15 @@ class GenerationMeasuresView(BaseModel):
             most frequent first. Pipeline-structural findings ("the reviewer
             was unavailable") are excluded: they describe the run, not the
             book.
+        route_check: What the route check found, or ``None`` for a book that was
+            not written on a route map.
     """
 
     fill_rate: float | None = None
     fill_rate_floor: float | None = None
     fill_rate_downgrade: bool = False
     safety_concerns: list[SafetyConcernCount] = Field(default_factory=list)
+    route_check: RouteCheckView | None = None
 
 
 class ReviewSurfaceView(BaseModel):

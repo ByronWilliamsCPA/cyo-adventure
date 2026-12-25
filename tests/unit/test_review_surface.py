@@ -3123,3 +3123,39 @@ def test_queue_item_flagged_count_uses_the_band_aware_floor() -> None:
         policy=ThresholdPolicy(rows={}),
     )
     assert floored.flagged_count == unfloored.flagged_count - 1
+
+
+def test_route_check_is_absent_for_a_book_made_any_other_way() -> None:
+    assert _measures(validation_report=_validation_report()).route_check is None
+
+
+def test_route_check_shows_the_slips_that_are_left() -> None:
+    left = [
+        {"page": "P02", "why": "Pip is not here yet", "quote": "Pip waves"},
+        {"page": "P05", "why": "A small thing", "confuses_reader": False},
+        {"page": "P06"},
+        "odd",
+    ]
+    report = _validation_report(route_map={"check": "slips_left", "slips_left": left})
+
+    check = _measures(validation_report=report).route_check
+
+    assert check is not None
+    assert check.result == "slips_left"
+    assert [
+        (slip.node_id, slip.problem, slip.quote, slip.confuses_reader)
+        for slip in check.slips
+    ] == [
+        ("P02", "Pip is not here yet", "Pip waves", True),
+        ("P05", "A small thing", "", False),
+    ]
+
+
+@pytest.mark.parametrize("stored", ["perfect", None, 4])
+def test_route_check_an_unknown_result_never_reads_as_clean(stored: object) -> None:
+    report = _validation_report(route_map={"check": stored, "slips_left": None})
+
+    check = _measures(validation_report=report).route_check
+
+    assert check is not None
+    assert (check.result, check.slips) == ("not_run", [])

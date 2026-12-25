@@ -61,6 +61,8 @@ other. Size them to the age band and to the request. If one fights the request, 
   story call the reader by a role or a nickname that fits.
 - The request comes first. What the child asked for must be at the center of the story, and nothing on
   its list of things to avoid may appear.
+- When the request has an `anchor_context`, this book is the next one after it. Keep that book's people and
+  place, and begin after it ended. The rule against sharing names and settings does not cover that one book.
 - Stay inside the content limits you are given.
 - Write every number as a word. Give no street address, no phone number and no email address.
 - Never use the em-dash character.

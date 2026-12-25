@@ -1,6 +1,6 @@
 """Service layer for the authoring-plan decision.
 
-An admin picks a method (skeleton_fill/fresh_generation), a mechanism
+An admin picks a method (skeleton_fill/fresh_generation/route_map), a mechanism
 (skill/automated_provider), and a prep model for an approved story request.
 This module validates that choice, matches a skeleton when needed, and
 creates the GenerationJob row -- enqueued immediately for the automated
@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import select
 
+from cyo_adventure.core.config import settings
 from cyo_adventure.core.exceptions import StateTransitionError, ValidationError
 from cyo_adventure.db.models import GenerationJob
 from cyo_adventure.diversity.query import DifferentiationLevel, similarity_context
@@ -26,12 +27,22 @@ from cyo_adventure.generation.authoring_metadata import (
     DIFFERENTIATION_LEVEL_KEY,
     PRIOR_THEME_TAGS_KEY,
     PRIOR_TITLES_KEY,
+    PROSE_MODEL_KEY,
+    PROSE_PROVIDER_KEY,
+    ROUTE_MAP_BAND_KEY,
+    ROUTE_MAP_SLUG_KEY,
     SKELETON_ALTERNATIVES_KEY,
     SKELETON_BAND_KEY,
     SKELETON_SLUG_KEY,
     VARIATION_AXIS_KEY,
     SkeletonAuthoringMetadata,
 )
+from cyo_adventure.generation.route_map.catalog import (
+    layout_blocker,
+    least_used,
+    usable_layouts,
+)
+from cyo_adventure.generation.route_map.library import load_shelf
 from cyo_adventure.generation.skeleton_match import (
     candidates_for_cell,
     find_skeleton_metadata,
@@ -94,7 +105,8 @@ class AuthoringPlanResult:
     Attributes:
         job: The newly created (and flushed) GenerationJob row.
         skeleton_slug: The matched or overridden skeleton's slug, or None
-            for fresh_generation.
+            for fresh_generation. For route_map it is the skeleton whose
+            layout is used; none of its story is.
         warnings: Non-blocking eligibility and override-mismatch warnings.
         skeleton_alternatives: Every in-cell production-eligible skeleton
             slug (WS-C PR2), or an empty list for fresh_generation. This is
@@ -280,15 +292,30 @@ async def _automated_provider_metadata(
     # asking the family-lane question. Deciding it here rather than inheriting
     # the default also means the answer stops depending on which default the
     # helper happens to carry.
-    if not await is_enabled_allowlist_pair(
-        session, plan.provider, plan.model, lane="family"
-    ):
-        msg = (
-            f"provider '{plan.provider}' / model '{plan.model}' is not an "
-            "enabled allowlist entry"
-        )
-        raise ValidationError(msg, field="model", value=plan.model)
+    await _require_allowlisted(session, plan.provider, plan.model, field="model")
     return SkeletonAuthoringMetadata(provider=plan.provider, model=plan.model)
+
+
+async def _require_allowlisted(
+    session: AsyncSession, provider: str, model: str, *, field: str
+) -> None:
+    """Refuse a provider/model pair family work may not use.
+
+    Args:
+        session: The request session.
+        provider: The backend.
+        model: Its model id.
+        field: The request field to name in the refusal.
+
+    Raises:
+        ValidationError: If the pair is not an enabled allowlist entry on the
+            family lane (-> 422).
+    """
+    if not await is_enabled_allowlist_pair(session, provider, model, lane="family"):
+        msg = (
+            f"provider '{provider}' / model '{model}' is not an enabled allowlist entry"
+        )
+        raise ValidationError(msg, field=field, value=model)
 
 
 @dataclass(frozen=True, slots=True)
@@ -567,6 +594,105 @@ async def _resolve_skeleton_fill(
     return selection.slug, band, skeleton_alternatives, warnings, differentiation
 
 
+async def _resolve_route_map(
+    session: AsyncSession,
+    plan: AuthoringPlanRequest,
+    concept: Concept,
+    request: StoryRequest,
+    *,
+    band: str,
+) -> tuple[SkeletonAuthoringMetadata, list[str], list[str]]:
+    """Choose the layout and the writing model of a route_map plan (ADR-030).
+
+    Args:
+        session: The request session (caller owns the transaction).
+        plan: The admin's authoring-plan choice.
+        concept: The request's linked concept.
+        request: The approved story request.
+        band: The concept's already-resolved age band.
+
+    Returns:
+        A ``(metadata, layouts, warnings)`` tuple: what the job stores beside
+        ``provider``/``model``, every usable layout of the request's cell, and
+        non-blocking warnings.
+
+    Raises:
+        ValidationError: If the writing model is not allowlisted, a named layout
+            does not exist or cannot be used, or the cell has no usable layout
+            (-> 422).
+    """
+    # #CRITICAL: security: the writing pair is a second model the job will call
+    # with a family's request in the prompt, so it passes the same allowlist and
+    # lane check as the first.
+    # #VERIFY: tests/unit/test_authoring_plan.py::
+    # test_route_map_unallowlisted_writing_model_is_rejected.
+    if plan.prose_provider is not None and plan.prose_model is not None:
+        await _require_allowlisted(
+            session, plan.prose_provider, plan.prose_model, field="prose_model"
+        )
+    length, style = _length_of(concept, band), _style_of(concept)
+    warnings: list[str] = []
+    if _length_defaulted(concept):
+        warnings.append(
+            f"request length was unspecified; defaulted to '{length}' for "
+            f"band '{band}'."
+        )
+    limit = settings.route_map_max_pages
+    # #EDGE: external-resources: both lookups read skeleton files from disk, so
+    # they run off the event loop, like the skeleton_fill path's.
+    # #VERIFY: tests/unit/test_authoring_plan.py::
+    # test_route_map_picks_a_usable_layout_and_stores_it.
+    layouts = await asyncio.to_thread(
+        usable_layouts, band, length, style, max_pages=limit
+    )
+    if plan.skeleton_slug is not None:
+        slug = plan.skeleton_slug
+        metadata = await asyncio.to_thread(find_skeleton_metadata, slug)
+        if metadata is None:
+            msg = f"skeleton_slug '{slug}' does not exist"
+            raise ValidationError(msg, field="skeleton_slug", value=slug)
+        layout_band = str(metadata.age_band)
+        blocker = await asyncio.to_thread(
+            layout_blocker, layout_band, slug, max_pages=limit
+        )
+        if blocker is not None:
+            msg = f"skeleton '{slug}' cannot be used as a route map: {blocker}"
+            raise ValidationError(msg, field="skeleton_slug", value=slug)
+        if slug not in layouts:
+            warnings.append(
+                f"skeleton_slug override '{slug}' is outside the request's cell "
+                f"(band='{band}', length='{length}', style='{style}'); the book "
+                f"will be written for ages {layout_band}."
+            )
+    elif layouts:
+        shelf = await load_shelf(session, request.family_id)
+        used = dict(shelf.layouts)
+        fills = await recent_skeleton_usage(session, request.family_id)
+        for name, count in fills.items():
+            used[name] = used.get(name, 0) + count
+        slug, layout_band = least_used(layouts, used, random.SystemRandom()), band
+    else:
+        msg = (
+            f"no route map available for band '{band}', length '{length}', "
+            f"style '{style}': every layout there has more than {limit} pages, "
+            "tracks story state, or belongs to a series. Use skeleton_fill."
+        )
+        raise ValidationError(msg, field="method", value=plan.method)
+    return (
+        SkeletonAuthoringMetadata(
+            {
+                ROUTE_MAP_SLUG_KEY: slug,
+                ROUTE_MAP_BAND_KEY: layout_band,
+                PROSE_PROVIDER_KEY: plan.prose_provider,
+                PROSE_MODEL_KEY: plan.prose_model,
+                "review_stage2_model": plan.review_stage2_model,
+            }
+        ),
+        layouts,
+        warnings,
+    )
+
+
 async def build_authoring_plan(
     session: AsyncSession,
     request: StoryRequest,
@@ -592,8 +718,8 @@ async def build_authoring_plan(
     Raises:
         ValidationError: On an unrecognized skill-mechanism model (-> 422),
             no matching production skeleton for the concept's cell (-> 422),
-            or an admin skeleton_slug override that names a skeleton not
-            present on disk (-> 422). The illegal fresh_generation + skill
+            an admin skeleton_slug override that names a skeleton not present
+            on disk, or a route_map plan with no usable layout (-> 422). The illegal fresh_generation + skill
             pairing is rejected earlier, at the schema boundary
             (AuthoringPlanRequest._skill_requires_skeleton_fill), so it never
             reaches this function.
@@ -635,6 +761,13 @@ async def build_authoring_plan(
             skeleton_warnings,
             differentiation,
         ) = await _resolve_skeleton_fill(session, plan, concept, request, band=band)
+    elif method == "route_map":
+        choices, skeleton_alternatives, skeleton_warnings = await _resolve_route_map(
+            session, plan, concept, request, band=band
+        )
+        skeleton_slug = choices.get(ROUTE_MAP_SLUG_KEY)
+        authoring_metadata = authoring_metadata or SkeletonAuthoringMetadata()
+        authoring_metadata.update(choices)
 
     warnings = eligibility_warnings(method, mechanism, band, prep_model)
     warnings.extend(skeleton_warnings)

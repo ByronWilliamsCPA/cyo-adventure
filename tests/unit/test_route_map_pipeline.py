@@ -9,15 +9,16 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from cyo_adventure.core.exceptions import ProviderError, ValidationError
+from cyo_adventure.generation.concept import AnchorContext
 from cyo_adventure.generation.pii import PiiContext
 from cyo_adventure.generation.route_map import pipeline
 from cyo_adventure.generation.route_map.pipeline import (
-    ROUTE_MAP_REPORT_KEY,
     RouteMapJob,
     RouteMapLimits,
     write_route_map_story,
 )
 from cyo_adventure.generation.route_map.providers import RouteMapProviders
+from cyo_adventure.generation.route_map.report import ROUTE_MAP_REPORT_KEY
 from cyo_adventure.generation.route_map.shelf import StoryCard
 from cyo_adventure.generation.skeleton import load_skeleton
 from cyo_adventure.generation.skeleton_match import resolve_skeleton_path
@@ -118,13 +119,33 @@ class TestABookThatGoesWell:
         self,
     ) -> None:
         _, first = await _run(ScriptedAuthor())
-        card = StoryCard(title="The Tin Whale", sparks=tuple(first["card"]["sparks"]))
         author = ScriptedAuthor()
 
-        _, second = await _run(author, shelf=(card,))
+        _, second = await _run(
+            author,
+            shelf=(StoryCard(title="The Tin Whale"),),
+            recent_sparks=tuple(first["card"]["sparks"]),
+        )
 
         assert "The Tin Whale" in author.calls[0][1]
         assert not set(first["card"]["sparks"]) & set(second["card"]["sparks"])
+
+    async def test_a_sequel_is_not_told_to_stay_away_from_its_own_first_book(
+        self,
+    ) -> None:
+        author = ScriptedAuthor()
+        first = AnchorContext(title="Goat One", character_names=["Otis"])
+
+        await _run(
+            author,
+            brief=request_brief(anchor_context=first),
+            shelf=(StoryCard(title="GOAT ONE"), StoryCard(title="The Tin Whale")),
+        )
+
+        prompt = author.calls[0][1]
+        assert "GOAT ONE" not in prompt
+        assert "Goat One" in prompt
+        assert "The Tin Whale" in prompt
 
     async def test_a_long_book_is_written_in_batches(self) -> None:
         author = ScriptedAuthor()

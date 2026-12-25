@@ -24,7 +24,11 @@ from cyo_adventure.diversity.query import (
 )
 from cyo_adventure.events import Actor, EventType
 from cyo_adventure.generation import allowlist as allowlist_module
-from cyo_adventure.generation.skeleton_match import select_skeleton_for_cell
+from cyo_adventure.generation.route_map.library import Shelf
+from cyo_adventure.generation.skeleton_match import (
+    candidates_for_cell,
+    select_skeleton_for_cell,
+)
 from cyo_adventure.story_requests.authoring_plan import (
     build_authoring_plan,
     eligibility_warnings,
@@ -1129,3 +1133,166 @@ async def test_a_cell_with_room_left_warns_about_nothing() -> None:
     # The docstring claims silence, so assert silence: probing for one
     # absent substring would pass with any other warning present.
     assert result.warnings == []
+
+
+def _route_map_plan(**changes: object) -> AuthoringPlanRequest:
+    """A valid route_map plan, with any field changed."""
+    fields: dict[str, object] = {
+        "method": "route_map",
+        "mechanism": "automated_provider",
+        "prep_model": "planner",
+        "provider": _LANE_OK_PROVIDER,
+        "model": "planner",
+    }
+    return AuthoringPlanRequest.model_validate({**fields, **changes})
+
+
+@pytest.mark.asyncio
+async def test_route_map_picks_a_usable_layout_and_stores_it() -> None:
+    """The job carries the layout under its own key, and is queued to run."""
+    session = _FakeSession()
+
+    result = await build_authoring_plan(
+        session,
+        _request(),
+        _short_prose_8_11_concept(),
+        _route_map_plan(prose_provider="modal", prose_model="writer"),
+        actor=_admin_actor(),
+    )
+
+    assert result.skeleton_slug in result.skeleton_alternatives
+    assert set(result.skeleton_alternatives) <= set(_CELL_8_11_SHORT_PROSE)
+    assert result.job.status == "queued"
+    assert result.job.authoring_metadata == {
+        "provider": _LANE_OK_PROVIDER,
+        "model": "planner",
+        "route_map_slug": result.skeleton_slug,
+        "route_map_band": "8-11",
+        "prose_provider": "modal",
+        "prose_model": "writer",
+        "review_stage2_model": None,
+    }
+    assert result.warnings == []
+
+
+@pytest.mark.asyncio
+async def test_route_map_prefers_a_layout_the_family_has_not_had() -> None:
+    """Fills and route maps both count as uses, so the one left over is picked."""
+    fresh = _CELL_8_11_SHORT_PROSE[-1]
+    fills = {_CELL_8_11_SHORT_PROSE[0]: 1}
+    maps = dict.fromkeys(_CELL_8_11_SHORT_PROSE[1:-1], 1)
+    module = "cyo_adventure.story_requests.authoring_plan"
+    with (
+        patch(f"{module}.recent_skeleton_usage", new=AsyncMock(return_value=fills)),
+        patch(f"{module}.load_shelf", new=AsyncMock(return_value=Shelf(layouts=maps))),
+    ):
+        result = await build_authoring_plan(
+            _FakeSession(),
+            _request(),
+            _short_prose_8_11_concept(),
+            _route_map_plan(),
+            actor=_admin_actor(),
+        )
+
+    assert result.skeleton_slug == fresh
+
+
+@pytest.mark.asyncio
+async def test_route_map_unallowlisted_writing_model_is_rejected() -> None:
+    """The second model is checked like the first, and named in the refusal."""
+    session = _FakeSession()
+    request, concept, actor = _request(), _short_prose_8_11_concept(), _admin_actor()
+    plan = _route_map_plan(prose_provider="modal", prose_model="unlisted")
+
+    async def only_the_planner(
+        _session: object, _provider: str, model: str, *, lane: str
+    ) -> bool:
+        assert lane == "family"
+        return model == "planner"
+
+    with (
+        patch(
+            "cyo_adventure.story_requests.authoring_plan.is_enabled_allowlist_pair",
+            new=only_the_planner,
+        ),
+        pytest.raises(ValidationError, match="unlisted"),
+    ):
+        await build_authoring_plan(session, request, concept, plan, actor=actor)
+
+    assert not session.added
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("slug", "reason"),
+    [("no-such-layout", "does not exist"), ("the-sunspire-ascent", "cannot be used")],
+)
+async def test_route_map_override_that_cannot_be_used_is_rejected(
+    slug: str, reason: str
+) -> None:
+    """A named layout is refused with the reason, not swapped for another."""
+    session = _FakeSession()
+    request, concept, actor = _request(), _short_prose_8_11_concept(), _admin_actor()
+    plan = _route_map_plan(skeleton_slug=slug)
+
+    with pytest.raises(ValidationError, match=reason):
+        await build_authoring_plan(session, request, concept, plan, actor=actor)
+
+    assert not session.added
+
+
+@pytest.mark.asyncio
+async def test_route_map_override_from_another_cell_is_used_with_a_warning() -> None:
+    """The band stored is the layout's own, which is where the worker looks."""
+    slug = candidates_for_cell("5-8", "short", "prose")[0]
+
+    result = await build_authoring_plan(
+        _FakeSession(),
+        _request(),
+        _short_prose_8_11_concept(),
+        _route_map_plan(skeleton_slug=slug),
+        actor=_admin_actor(),
+    )
+
+    assert result.skeleton_slug == slug
+    assert result.job.authoring_metadata is not None
+    assert result.job.authoring_metadata["route_map_band"] == "5-8"
+    assert any("outside the request's cell" in text for text in result.warnings)
+
+
+@pytest.mark.asyncio
+async def test_route_map_defaulted_length_appends_warning() -> None:
+    """A request that never named a length says which one was assumed."""
+    result = await build_authoring_plan(
+        _FakeSession(),
+        _request(),
+        _concept(),
+        _route_map_plan(),
+        actor=_admin_actor(),
+    )
+
+    assert any("length was unspecified" in text for text in result.warnings)
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"mechanism": "skill", "provider": None, "model": None}, "skeleton_fill"),
+        ({"prose_model": "writer"}, "given together"),
+        ({"prose_provider": "modal"}, "given together"),
+        (
+            {
+                "method": "fresh_generation",
+                "prose_provider": "modal",
+                "prose_model": "writer",
+            },
+            "only valid when method='route_map'",
+        ),
+    ],
+)
+def test_route_map_plan_illegal_combination_is_rejected(
+    changes: dict[str, object], reason: str
+) -> None:
+    """A plan that names something nothing would use is refused whole."""
+    with pytest.raises(PydanticValidationError, match=reason):
+        _route_map_plan(**changes)

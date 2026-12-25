@@ -20,7 +20,7 @@ import asyncio
 import math
 import time
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Final, Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from cyo_adventure.core.exceptions import ProviderError, ValidationError
 from cyo_adventure.diversity.similarity_vocab import THEME_TAGS
@@ -55,6 +55,7 @@ from cyo_adventure.generation.route_map.prompts import (
     build_plan_repair_prompt,
     build_write_prompt,
 )
+from cyo_adventure.generation.route_map.report import ROUTE_MAP_REPORT_KEY
 from cyo_adventure.generation.route_map.shelf import StoryCard, card_of, shelf_text
 from cyo_adventure.generation.route_map.slips import Slip, parse_slips
 from cyo_adventure.generation.route_map.sparks import draw_sparks
@@ -76,15 +77,12 @@ if TYPE_CHECKING:
     from cyo_adventure.generation.route_map.providers import RouteMapProviders
 
 __all__ = [
-    "ROUTE_MAP_REPORT_KEY",
     "RouteMapJob",
     "RouteMapLimits",
     "write_route_map_story",
 ]
 
 _logger = get_logger(__name__)
-
-ROUTE_MAP_REPORT_KEY: Final = "route_map"
 
 Book = dict[str, WrittenPage]
 CheckState = Literal["clean", "mended", "slips_left", "not_confirmed", "not_run"]
@@ -134,6 +132,7 @@ class RouteMapJob:
         providers (RouteMapProviders): The backend for each stage.
         seed (str): A stable per-job string.
         shelf (tuple[StoryCard, ...]): Books to stay away from, newest first.
+        recent_sparks (tuple[str, ...]): Spark keys of the latest books made.
         limits (RouteMapLimits): How much work the job may do.
     """
 
@@ -144,6 +143,7 @@ class RouteMapJob:
     providers: RouteMapProviders
     seed: str
     shelf: tuple[StoryCard, ...] = ()
+    recent_sparks: tuple[str, ...] = ()
     limits: RouteMapLimits = field(default_factory=RouteMapLimits)
 
 
@@ -261,12 +261,11 @@ async def write_route_map_story(job: RouteMapJob) -> GenerationOutcome:
         ProviderError: If planning or writing cannot reach its backend.
     """
     run = _Run(job)
-    recent = tuple(key for card in job.shelf[:8] for key in card.sparks)
-    axis = select_axis(job.seed, exclude=recent)
-    sparks = draw_sparks(job.seed, recent=recent)
+    axis = select_axis(job.seed, exclude=job.recent_sparks)
+    sparks = draw_sparks(job.seed, recent=job.recent_sparks)
     request = PlanRequest(
         brief=job.brief,
-        shelf=shelf_text(job.shelf, job.pii),
+        shelf=shelf_text(_shelf_for(job), job.pii),
         sparks=sparks,
         theme_tags=tuple(sorted(THEME_TAGS)),
     )
@@ -295,6 +294,23 @@ async def write_route_map_story(job: RouteMapJob) -> GenerationOutcome:
         proof, gate = _keep_only_clean_mends(run, draft, book, proof)
     card = card_of(plan, (*(spark.key for spark in sparks.values()), axis.key))
     return _finish(run, _document(run, draft, proof.book), gate, (levels, proof, card))
+
+
+def _shelf_for(job: RouteMapJob) -> tuple[StoryCard, ...]:
+    """Leave the book being continued off the list of books to stay away from.
+
+    Args:
+        job: The job.
+
+    Returns:
+        tuple[StoryCard, ...]: The shelf, without the earlier book when the
+        request asks for what happens next.
+    """
+    earlier = job.brief.anchor_context
+    if earlier is None:
+        return job.shelf
+    title = earlier.title.casefold()
+    return tuple(card for card in job.shelf if card.title.casefold() != title)
 
 
 async def _make_plan(run: _Run, request: PlanRequest) -> StoryPlan | None:
@@ -816,6 +832,7 @@ def _finish(
     downgrade = clean and (thin or proof.needs_person)
     report: dict[str, object] = {
         **gate.report.to_dict(),
+        "gate_context": gate.context,
         ROUTE_MAP_REPORT_KEY: {
             "map": run.job.slug,
             "pages": len(run.route_map.pages),

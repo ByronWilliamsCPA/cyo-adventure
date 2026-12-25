@@ -74,8 +74,11 @@ describe('PrivacyPage', () => {
     renderPage()
     expect(screen.getByText(/not used to train models/i)).toBeInTheDocument()
     expect(
-      screen.getByText(/an administrator can send story writing to a writing/i)
+      screen.getByText(/an administrator sends story writing straight to the company/i)
     ).toBeInTheDocument()
+    // Since 2026-12-25 a family's own book can go that way, so the page also
+    // says what the second way means for what is kept.
+    expect(screen.getByText(/may keep what it receives for a limited time/i)).toBeInTheDocument()
   })
 
   it('says the premise it sends includes the words the requester typed', () => {

@@ -24,11 +24,14 @@ from cyo_adventure.api.schemas import (
     ReviewQueueItem,
     ReviewSummary,
     ReviewSurfaceView,
+    RouteCheckView,
+    RouteSlipView,
     SafetyConcernCount,
     ValidatorFindingView,
     ValidatorSeverity,
 )
 from cyo_adventure.core.exceptions import ValidationError
+from cyo_adventure.generation.route_map.report import route_map_block
 from cyo_adventure.moderation.report import (
     FindingSeverity,
     Source,
@@ -601,7 +604,47 @@ def _generation_measures(
             SafetyConcernCount(concern=concern, count=count)
             for concern, count in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
         ],
+        route_check=_route_check(report),
     )
+
+
+def _route_check(report: dict[str, object]) -> RouteCheckView | None:
+    """Project what the route check of a route-map book concluded.
+
+    Args:
+        report: The stored validation report.
+
+    Returns:
+        RouteCheckView | None: The result and the slips believed to remain, or
+        ``None`` for a book not written on a route map. A stored result nobody
+        recognizes reads as ``not_run``: this is shown to the person who decides
+        whether a child gets the book, so it must never look better than it is.
+    """
+    block = route_map_block(report)
+    if not block:
+        return None
+    left = block.get("slips_left")
+    slips: list[RouteSlipView] = []
+    for entry in cast("list[object]", left) if isinstance(left, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        slip = cast("dict[str, object]", entry)
+        page, why, quote = slip.get("page"), slip.get("why"), slip.get("quote")
+        if isinstance(page, str) and isinstance(why, str):
+            slips.append(
+                RouteSlipView(
+                    node_id=page,
+                    problem=why,
+                    quote=quote if isinstance(quote, str) else "",
+                    confuses_reader=slip.get("confuses_reader") is not False,
+                )
+            )
+    try:
+        return RouteCheckView.model_validate(
+            {"result": block.get("check"), "slips": slips}
+        )
+    except PydanticValidationError:
+        return RouteCheckView(result="not_run", slips=slips)
 
 
 def _target_node_count(view: FindingView) -> int:

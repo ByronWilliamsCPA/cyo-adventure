@@ -2160,8 +2160,8 @@ export const approveStoryRequestEndpointApiV1StoryRequestsRequestIdApprovePost =
  * request_id: The request id from the path.
  * body: The chosen method, mechanism, and prep model.
  * ctx: The request context.
- * background_tasks: The enqueue (fresh_generation only) runs here so it
- * fires after commit.
+ * background_tasks: A job a worker will run (any automated_provider plan)
+ * is enqueued here, so that it fires after commit.
  *
  * Returns:
  * AuthoringPlanResponse: The created job id, status, matched or
@@ -2175,8 +2175,9 @@ export const approveStoryRequestEndpointApiV1StoryRequestsRequestIdApprovePost =
  * StateTransitionError: If the request is not approved, or a job
  * already exists for its concept (-> 409).
  * ValidationError: On an invalid method/mechanism combination, an
- * unrecognized skill-mechanism model, no matching skeleton, or an
- * unknown skeleton_slug override (-> 422).
+ * unrecognized skill-mechanism model, no matching skeleton or usable
+ * route map, or a skeleton_slug override that is unknown or cannot be
+ * used (-> 422).
  */
 export const createAuthoringPlanApiV1StoryRequestsRequestIdAuthoringPlanPost = <ThrowOnError extends boolean = false>(options: Options<CreateAuthoringPlanApiV1StoryRequestsRequestIdAuthoringPlanPostData, ThrowOnError>): RequestResult<CreateAuthoringPlanApiV1StoryRequestsRequestIdAuthoringPlanPostResponses, CreateAuthoringPlanApiV1StoryRequestsRequestIdAuthoringPlanPostErrors, ThrowOnError> => (options.client ?? client).post<CreateAuthoringPlanApiV1StoryRequestsRequestIdAuthoringPlanPostResponses, CreateAuthoringPlanApiV1StoryRequestsRequestIdAuthoringPlanPostErrors, ThrowOnError>({
     responseType: 'json',

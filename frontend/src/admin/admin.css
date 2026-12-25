@@ -242,3 +242,35 @@
 .admin-library__status {
   font-weight: var(--weight-bold, 600);
 }
+
+/* ── Authoring plan dialog ─────────────────────────────────────────────────── */
+
+.authoring-plan-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.authoring-plan-form fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+/* A field's name sits above its control; a radio's sits beside it. */
+.authoring-plan-form > label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.authoring-plan-form > label > select,
+.authoring-plan-form > label > input {
+  font: inherit;
+  padding: 0.35rem 0.5rem;
+}
+
+.authoring-plan-form__hint {
+  margin: 0;
+  font-size: 0.9em;
+}
