@@ -56,7 +56,7 @@ jobs:
       release_pr: ${{ steps.check.outputs.release_pr }}
     steps:
       - name: Harden the runner
-        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
 
@@ -82,7 +82,7 @@ jobs:
     name: SBOM & Security
     needs: detect-release-pr
     if: needs.detect-release-pr.outputs.release_pr != 'true'
-    uses: ByronWilliamsCPA/.github/.github/workflows/python-sbom.yml@79bf84c73af866a34f968262f2631f938c659d77  # main
+    uses: ByronWilliamsCPA/.github/.github/workflows/python-sbom.yml@100d3dee8cab864dd67273d45f65f35467aa895f  # main
     with:
       python-version: '3.14'
       # cyo_adventure ships a build backend (it is an installable package), so the
