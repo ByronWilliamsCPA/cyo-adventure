@@ -218,6 +218,13 @@ export function useApi(config?: AxiosRequestConfig): AxiosInstance {
       // In production, use the full API URL
       baseURL: apiBaseUrl(),
       timeout: 10000,
+      // #CRITICAL: timing: axios 1.22+ awaits an asynchronous cookie lookup
+      // before sending every same-origin request, to copy an XSRF cookie into a
+      // header. This API authenticates with bearer tokens and never sets that
+      // cookie, so the wait gains nothing and widens the window in which leaving
+      // the page drops a save. An empty name skips the lookup.
+      // #VERIFY: useApi.test.ts "sends without waiting on an XSRF cookie lookup".
+      xsrfCookieName: '',
       headers: {
         'Content-Type': 'application/json',
       },
