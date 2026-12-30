@@ -17,12 +17,13 @@ from sqlalchemy import func, select
 
 from cyo_adventure.db.models import (
     ChildProfile,
+    Concept,
     Series,
     Storybook,
     StorybookAssignment,
     StoryRequest,
 )
-from tests.integration.conftest import Seed, auth
+from tests.integration.conftest import Seed, Stranger, auth
 
 from ._series_utils import seed_published_anchor
 
@@ -432,6 +433,57 @@ async def test_authored_anchor_band_mismatch_is_422(
         headers=auth(seed.guardian_token),
     )
     assert res.status_code == 422
+
+
+@pytest.mark.parametrize("family", ["b", "c"])
+async def test_authored_anchor_cross_family_is_404(
+    client: AsyncClient,
+    sessions: async_sessionmaker[AsyncSession],
+    seed: Seed,
+    stranger: Stranger,
+    family: str,
+) -> None:
+    """A guardian cannot anchor an authored request on another family's book."""
+    async with sessions() as session:
+        other = await session.get(ChildProfile, seed.other_child_profile_id)
+        assert other is not None
+        foreign_family = {"b": other.family_id, "c": stranger.family_id}[family]
+        _series, foreign = await seed_published_anchor(
+            session,
+            family_id=foreign_family,
+            approved_by=seed.admin_user_id,
+            age_band="10-13",
+        )
+        _series, own = await seed_published_anchor(
+            session,
+            family_id=seed.family_id,
+            approved_by=seed.admin_user_id,
+            age_band="10-13",
+        )
+        await session.commit()
+        foreign_id, own_id = foreign.id, own.id
+
+    body = {
+        "request_text": "book two of the fox saga",
+        "age_band": "10-13",
+        "length": "short",
+        "profile_id": str(seed.child_profile_id),
+        "anchor_storybook_id": foreign_id,
+    }
+    res = await client.post(_AUTHORED, json=body, headers=auth(seed.guardian_token))
+
+    assert res.status_code == 404, res.text
+    async with sessions() as session:
+        for model in (StoryRequest, Concept):
+            assert await session.scalar(select(func.count()).select_from(model)) == 0
+
+    # Control: the same body anchored on an own-family book is accepted.
+    accepted = await client.post(
+        _AUTHORED,
+        json={**body, "anchor_storybook_id": own_id},
+        headers=auth(seed.guardian_token),
+    )
+    assert accepted.status_code == 201, accepted.text
 
 
 # ---------------------------------------------------------------------------

@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import func, select
 
 from cyo_adventure.db.models import ChildProfile, Concept, GenerationJob, StoryRequest
-from tests.integration.conftest import Seed, auth
+from tests.integration.conftest import Seed, Stranger, auth
 
 if TYPE_CHECKING:
     from httpx import AsyncClient
@@ -533,6 +533,29 @@ async def test_approve_cross_family_is_404(client: AsyncClient, seed: Seed) -> N
         json=_CONFIRMATION,
     )
     assert res.status_code == 404
+
+
+@pytest.mark.parametrize("family", ["b", "c"])
+async def test_decline_cross_family_is_404(
+    client: AsyncClient,
+    sessions: async_sessionmaker[AsyncSession],
+    seed: Seed,
+    stranger: Stranger,
+    family: str,
+) -> None:
+    """Another family's guardian cannot decline; the request stays pending."""
+    token = {"b": seed.other_guardian_token, "c": stranger.guardian_token}[family]
+    req_id = await _create_pending_request(client, seed)
+
+    res = await client.post(f"{_CREATE}/{req_id}/decline", headers=auth(token))
+
+    assert res.status_code == 404, res.text
+    async with sessions() as session:
+        row = await session.get(StoryRequest, uuid.UUID(req_id))
+        assert row is not None
+        assert row.status == "pending"
+        assert row.reviewed_by is None
+        assert row.reviewed_at is None
 
 
 async def test_child_cannot_approve(client: AsyncClient, seed: Seed) -> None:

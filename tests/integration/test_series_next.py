@@ -12,7 +12,7 @@ from cyo_adventure.db.models import (
     StorybookAssignment,
     StorybookVersion,
 )
-from tests.integration.conftest import Seed, auth
+from tests.integration.conftest import Seed, Stranger, auth
 
 if TYPE_CHECKING:
     import uuid
@@ -379,6 +379,26 @@ async def test_series_next_current_book_not_readable_forbidden(
         headers=auth(seed.other_child_token),
     )
     assert resp.status_code == 403
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller", ["guardian-b", "child-b", "guardian-c"])
+async def test_series_next_another_familys_current_book_forbidden(
+    client: AsyncClient, seed: Seed, stranger: Stranger, caller: str
+) -> None:
+    """An own profile does not open another family's private book."""
+    profile_id, token = {
+        "guardian-b": (seed.other_child_profile_id, seed.other_guardian_token),
+        "child-b": (seed.other_child_profile_id, seed.other_child_token),
+        "guardian-c": (stranger.child_profile_id, stranger.guardian_token),
+    }[caller]
+
+    resp = await client.get(
+        f"/api/v1/series-next/{profile_id}/{seed.storybook_id}", headers=auth(token)
+    )
+
+    assert resp.status_code == 403, resp.text
 
 
 @pytest.mark.integration

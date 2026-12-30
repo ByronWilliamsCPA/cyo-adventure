@@ -7,14 +7,20 @@ rejection, and the duplicate-pair conflict.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, cast
 
 import pytest
+from sqlalchemy import select
+
+from cyo_adventure.db.models import ChildProfile, FamilyConnection, User
 
 from ._event_assertions import assert_single_event, fetch_events
-from .conftest import Seed, auth
+from .conftest import Seed, Stranger, auth
 
 if TYPE_CHECKING:
+    import uuid
+
     from httpx import AsyncClient
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -202,3 +208,78 @@ async def test_unknown_family_is_404(client: AsyncClient, seed: Seed) -> None:
         },
     )
     assert resp.status_code == 404
+
+
+async def _connection_between_a_and_b(
+    sessions: async_sessionmaker[AsyncSession], seed: Seed, *, consented: bool
+) -> uuid.UUID:
+    """Insert a connection with family A viewing family B; return its id."""
+    async with sessions() as session:
+        other = await session.get(ChildProfile, seed.other_child_profile_id)
+        assert other is not None
+        row = FamilyConnection(
+            family_id=seed.family_id, connected_family_id=other.family_id
+        )
+        if consented:
+            users = await session.execute(select(User.authn_subject, User.id))
+            ids = dict(users.tuples().all())
+            row.consented_by_viewer_user_id = ids["guardian-a"]
+            row.consented_by_viewer_at = datetime.now(UTC)
+            row.consented_by_sharer_user_id = ids["guardian-b"]
+            row.consented_by_sharer_at = datetime.now(UTC)
+        session.add(row)
+        await session.commit()
+        return row.id
+
+
+async def _consent_columns(
+    sessions: async_sessionmaker[AsyncSession], connection_id: uuid.UUID
+) -> tuple[object, object, object, object]:
+    """Return the four consent columns of one connection."""
+    async with sessions() as session:
+        row = await session.get(FamilyConnection, connection_id)
+        assert row is not None
+        return (
+            row.consented_by_viewer_user_id,
+            row.consented_by_viewer_at,
+            row.consented_by_sharer_user_id,
+            row.consented_by_sharer_at,
+        )
+
+
+async def test_third_family_guardian_cannot_consent_to_a_connection(
+    client: AsyncClient,
+    sessions: async_sessionmaker[AsyncSession],
+    seed: Seed,
+    stranger: Stranger,
+) -> None:
+    connection_id = await _connection_between_a_and_b(sessions, seed, consented=False)
+
+    resp = await client.post(
+        f"/api/v1/family-connections/{connection_id}/consent",
+        headers=auth(stranger.guardian_token),
+    )
+
+    assert resp.status_code == 403, resp.text
+    assert await _consent_columns(sessions, connection_id) == (None, None, None, None)
+    assert await fetch_events(sessions, "family_connection_changed") == []
+
+
+async def test_third_family_guardian_cannot_revoke_a_connections_consent(
+    client: AsyncClient,
+    sessions: async_sessionmaker[AsyncSession],
+    seed: Seed,
+    stranger: Stranger,
+) -> None:
+    connection_id = await _connection_between_a_and_b(sessions, seed, consented=True)
+    before = await _consent_columns(sessions, connection_id)
+
+    resp = await client.delete(
+        f"/api/v1/family-connections/{connection_id}/consent",
+        headers=auth(stranger.guardian_token),
+    )
+
+    assert resp.status_code == 403, resp.text
+    assert None not in before
+    assert await _consent_columns(sessions, connection_id) == before
+    assert await fetch_events(sessions, "family_connection_changed") == []
