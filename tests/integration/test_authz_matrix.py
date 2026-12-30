@@ -1532,6 +1532,26 @@ assert all(
 
 _CROSS_FAMILY_IDS = [f"{method} {path}" for method, path in _CROSS_FAMILY_ROUTE_KEYS]
 
+# The sweep fills these routes' connection id with a random value, so a 404
+# could come from the connection lookup. Requiring 403 pins the refusal to the
+# profile ownership check.
+_EXACT_403_ROUTE_KEYS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/profiles/{profile_id}/ring2-consent"),
+        ("DELETE", "/api/v1/profiles/{profile_id}/ring2-consent/{connection_id}"),
+    }
+)
+assert set(_CROSS_FAMILY_ROUTE_KEYS) >= _EXACT_403_ROUTE_KEYS, (
+    "an _EXACT_403_ROUTE_KEYS entry is not in the sweep"
+)
+
+
+def _refusal_statuses(method: str, path_template: str) -> tuple[int, ...]:
+    """Return the statuses that count as a refusal for one swept route."""
+    if (method, path_template) in _EXACT_403_ROUTE_KEYS:
+        return (403,)
+    return (403, 404)
+
 
 # ---------------------------------------------------------------------------
 # Family-isolation classification
@@ -1810,8 +1830,9 @@ async def test_cross_family_guardian_is_rejected(
     resp = await client.request(
         method, url, params=query, json=body, headers=auth(seed.other_guardian_token)
     )
-    assert resp.status_code in (403, 404), (
-        f"{method} {path_template} expected 403/404 for a cross-family "
+    expected = _refusal_statuses(method, path_template)
+    assert resp.status_code in expected, (
+        f"{method} {path_template} expected {expected} for a cross-family "
         f"guardian, got {resp.status_code}: {resp.text}"
     )
     assert not (200 <= resp.status_code < 300), (
@@ -1935,8 +1956,9 @@ async def test_cross_family_guardian_from_stranger_family_is_rejected(
     resp = await client.request(
         method, url, params=query, json=body, headers=auth(stranger.guardian_token)
     )
-    assert resp.status_code in (403, 404), (
-        f"{method} {path_template} expected 403/404 for a stranger-family "
+    expected = _refusal_statuses(method, path_template)
+    assert resp.status_code in expected, (
+        f"{method} {path_template} expected {expected} for a stranger-family "
         f"guardian, got {resp.status_code}: {resp.text}"
     )
 
