@@ -255,12 +255,13 @@ async def test_remove_never_touches_another_familys_row(
     # Family B removes the same device_id/storybook_id pair; family A's own
     # row (different family_id, enforced by the WHERE clause, not by the
     # device_id happening to differ) must survive.
-    await client.request(
+    resp = await client.request(
         "DELETE",
         "/api/v1/device-downloads",
         params={"device_id": "shared-device-id", "storybook_id": seed.storybook_id},
         headers=auth(seed.other_child_token),
     )
+    assert resp.status_code == 204, resp.text
 
     async with sessions() as s:
         row = await s.scalar(

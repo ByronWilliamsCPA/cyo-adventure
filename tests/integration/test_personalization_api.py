@@ -42,7 +42,7 @@ from tests.integration.conftest import Seed, Stranger, auth, mint_device_token
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from httpx import AsyncClient
+    from httpx import AsyncClient, Response
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -612,25 +612,47 @@ async def test_grant_ring2_consent_on_another_familys_connection_is_403(
     """Owning the profile is not enough: the connection must be the caller's."""
     async with sessions() as session:
         connection = await _foreign_connection(session, seed, stranger)
+        # Control: a connection on which the caller's family is the sharer.
+        viewer_guardian = await session.scalar(
+            select(User).where(User.authn_subject == seed.other_guardian_token)
+        )
+        sharer_guardian = await session.scalar(
+            select(User).where(User.authn_subject == seed.guardian_token)
+        )
+        other = await session.get(ChildProfile, seed.other_child_profile_id)
+        assert viewer_guardian is not None
+        assert sharer_guardian is not None
+        assert other is not None
+        own_connection = _connection(
+            other.family_id, seed.family_id, viewer_guardian.id, sharer_guardian.id
+        )
+        session.add(own_connection)
         await session.commit()
         connection_id = connection.id
+        own_connection_id = own_connection.id
 
-    resp = await client.post(
-        f"/api/v1/profiles/{seed.child_profile_id}/ring2-consent",
-        json={
-            "family_connection_id": str(connection_id),
-            "covered_slot_types": ["pet_name"],
-            "policy_version": "v1",
-            "signer_name": "Guardian A",
-            "accepted": True,
-        },
-        headers=auth(seed.guardian_token),
-    )
+    async def _grant(target: uuid.UUID) -> Response:
+        return await client.post(
+            f"/api/v1/profiles/{seed.child_profile_id}/ring2-consent",
+            json={
+                "family_connection_id": str(target),
+                "covered_slot_types": ["pet_name"],
+                "policy_version": "v1",
+                "signer_name": "Guardian A",
+                "accepted": True,
+            },
+            headers=auth(seed.guardian_token),
+        )
+
+    resp = await _grant(connection_id)
 
     assert resp.status_code == 403, resp.text
     async with sessions() as session:
         rows = (await session.scalars(select(PersonalizationDisclosureConsent))).all()
         assert rows == []
+
+    own = await _grant(own_connection_id)
+    assert own.status_code == 201, own.text
 
 
 async def test_revoke_ring2_consent_on_another_familys_connection_is_403(
@@ -641,18 +663,27 @@ async def test_revoke_ring2_consent_on_another_familys_connection_is_403(
 ) -> None:
     async with sessions() as session:
         connection = await _foreign_connection(session, seed, stranger)
-        consent = PersonalizationDisclosureConsent(
-            child_profile_id=stranger.child_profile_id,
-            family_connection_id=connection.id,
-            covered_slot_types=["pet_name"],
-            consent_accepted_at=datetime.now(UTC),
-            consent_policy_version="v1",
-            consent_signer_name="Guardian C",
-            consent_ip="127.0.0.1",
-        )
-        session.add(consent)
+        # The first row is the one the request below names (the caller's own
+        # profile on that connection), stored directly; the second is the
+        # sharer family's own consent.
+        consents = [
+            PersonalizationDisclosureConsent(
+                child_profile_id=profile_id,
+                family_connection_id=connection.id,
+                covered_slot_types=["pet_name"],
+                consent_accepted_at=datetime.now(UTC),
+                consent_policy_version="v1",
+                consent_signer_name=signer,
+                consent_ip="127.0.0.1",
+            )
+            for profile_id, signer in (
+                (seed.child_profile_id, "Guardian A"),
+                (stranger.child_profile_id, "Guardian C"),
+            )
+        ]
+        session.add_all(consents)
         await session.commit()
-        consent_id = consent.id
+        consent_ids = [consent.id for consent in consents]
         connection_id = connection.id
 
     resp = await client.delete(
@@ -662,9 +693,10 @@ async def test_revoke_ring2_consent_on_another_familys_connection_is_403(
 
     assert resp.status_code == 403, resp.text
     async with sessions() as session:
-        row = await session.get(PersonalizationDisclosureConsent, consent_id)
-        assert row is not None
-        assert row.revoked_at is None
+        for consent_id in consent_ids:
+            row = await session.get(PersonalizationDisclosureConsent, consent_id)
+            assert row is not None
+            assert row.revoked_at is None
 
 
 @pytest.mark.parametrize("family", ["b", "c"])
