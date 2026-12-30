@@ -13,8 +13,18 @@ from typing import TYPE_CHECKING
 import pytest
 from sqlalchemy import select
 
-from cyo_adventure.db.models import ChildProfile, DeviceDownload, User
-from tests.integration.conftest import Seed, auth, mint_device_token
+from cyo_adventure.db.models import (
+    CATALOG_FAMILY_ID,
+    ChildProfile,
+    DeviceDownload,
+    Storybook,
+    StorybookAssignment,
+    StorybookVersion,
+    User,
+)
+from cyo_adventure.publishing.state_machine import Visibility
+from cyo_adventure.storybook.sentinels import wrap
+from tests.integration.conftest import Seed, Stranger, auth, mint_device_token
 
 if TYPE_CHECKING:
     import uuid
@@ -446,16 +456,37 @@ async def test_list_returns_profile_name_and_book_title(
 
 
 async def test_list_never_leaks_another_familys_rows(
-    client: AsyncClient, seed: Seed
+    client: AsyncClient, sessions: async_sessionmaker[AsyncSession], seed: Seed
 ) -> None:
-    await client.put(
+    """Family A's list excludes family B's rows, whichever book they name.
+
+    Family B gets two rows: one for a catalog book through the API, and one
+    naming family A's own book. The API refuses to create the second, so it
+    is inserted directly, as a row already stored would be.
+    """
+    await _add_book(
+        sessions,
+        storybook_id="catalog-shared",
+        family_id=CATALOG_FAMILY_ID,
+        title="Shared Shelf",
+        approved_by=seed.admin_user_id,
+        visibility=Visibility.CATALOG,
+    )
+    reported = await client.put(
         "/api/v1/device-downloads",
         json={
             "device_id": "device-b",
             "profile_id": str(seed.other_child_profile_id),
-            "storybook_id": seed.storybook_id,
+            "storybook_id": "catalog-shared",
         },
         headers=auth(seed.other_child_token),
+    )
+    assert reported.status_code == 204, reported.text
+    await _insert_row(
+        sessions,
+        profile_id=seed.other_child_profile_id,
+        storybook_id=seed.storybook_id,
+        device_id="device-b",
     )
 
     resp = await client.get(
@@ -463,6 +494,17 @@ async def test_list_never_leaks_another_familys_rows(
     )
     assert resp.status_code == 200, resp.text
     assert resp.json() == []
+
+    # Control: both rows exist and are visible to their own family, so the
+    # empty list above is the family filter at work.
+    theirs = await client.get(
+        "/api/v1/device-downloads", headers=auth(seed.other_guardian_token)
+    )
+    assert theirs.status_code == 200, theirs.text
+    assert {row["storybook_id"] for row in theirs.json()} == {
+        "catalog-shared",
+        seed.storybook_id,
+    }
 
 
 async def test_list_rejects_child_principal(client: AsyncClient, seed: Seed) -> None:
@@ -483,3 +525,210 @@ async def test_list_allows_admin(client: AsyncClient, seed: Seed) -> None:
     resp = await client.get("/api/v1/device-downloads", headers=auth(seed.admin_token))
     assert resp.status_code == 200, resp.text
     assert len(resp.json()) == 1
+
+
+async def _add_book(
+    sessions: async_sessionmaker[AsyncSession],
+    *,
+    storybook_id: str,
+    family_id: uuid.UUID,
+    title: str,
+    approved_by: uuid.UUID,
+    visibility: Visibility = Visibility.FAMILY,
+) -> None:
+    """Insert a published one-version book owned by ``family_id``."""
+    async with sessions() as s:
+        s.add(
+            Storybook(
+                id=storybook_id,
+                family_id=family_id,
+                visibility=visibility.value,
+                status="published",
+                current_published_version=1,
+            )
+        )
+        s.add(
+            StorybookVersion(
+                storybook_id=storybook_id,
+                version=1,
+                blob={"title": title},
+                approved_by=approved_by,
+            )
+        )
+        await s.commit()
+
+
+async def _insert_row(
+    sessions: async_sessionmaker[AsyncSession],
+    *,
+    profile_id: uuid.UUID,
+    storybook_id: str,
+    device_id: str,
+) -> None:
+    """Insert a download row directly, filed under the profile's own family."""
+    async with sessions() as s:
+        profile = await s.get(ChildProfile, profile_id)
+        assert profile is not None
+        s.add(
+            DeviceDownload(
+                family_id=profile.family_id,
+                child_profile_id=profile_id,
+                device_id=device_id,
+                storybook_id=storybook_id,
+            )
+        )
+        await s.commit()
+
+
+@pytest.mark.parametrize("caller", ["guardian-b", "child-b", "guardian-c"])
+async def test_report_another_familys_book_is_404_like_an_unknown_book(
+    client: AsyncClient,
+    sessions: async_sessionmaker[AsyncSession],
+    seed: Seed,
+    stranger: Stranger,
+    caller: str,
+) -> None:
+    """A family-private book is reported only by its own family.
+
+    The refusal is byte-for-byte the unknown-book answer, so it does not say
+    whether the id exists, and no row is written.
+    """
+    profile_id, token = {
+        "guardian-b": (seed.other_child_profile_id, seed.other_guardian_token),
+        "child-b": (seed.other_child_profile_id, seed.other_child_token),
+        "guardian-c": (stranger.child_profile_id, stranger.guardian_token),
+    }[caller]
+    body = {
+        "device_id": "device-x",
+        "profile_id": str(profile_id),
+        "storybook_id": seed.storybook_id,
+    }
+
+    foreign = await client.put(
+        "/api/v1/device-downloads", json=body, headers=auth(token)
+    )
+    unknown = await client.put(
+        "/api/v1/device-downloads",
+        json={**body, "storybook_id": "no-such-book"},
+        headers=auth(token),
+    )
+
+    assert foreign.status_code == 404, foreign.text
+    assert unknown.status_code == 404, unknown.text
+    assert foreign.json() == unknown.json()
+    async with sessions() as s:
+        rows = (await s.scalars(select(DeviceDownload))).all()
+        assert rows == []
+
+
+async def test_report_another_familys_catalog_book_is_accepted(
+    client: AsyncClient,
+    sessions: async_sessionmaker[AsyncSession],
+    seed: Seed,
+    stranger: Stranger,
+) -> None:
+    await _add_book(
+        sessions,
+        storybook_id="catalog-from-c",
+        family_id=stranger.family_id,
+        title="Open Shelf",
+        approved_by=seed.admin_user_id,
+        visibility=Visibility.CATALOG,
+    )
+
+    resp = await client.put(
+        "/api/v1/device-downloads",
+        json={
+            "device_id": "device-1",
+            "profile_id": str(seed.child_profile_id),
+            "storybook_id": "catalog-from-c",
+        },
+        headers=auth(seed.child_token),
+    )
+
+    assert resp.status_code == 204, resp.text
+    listing = await client.get(
+        "/api/v1/device-downloads", headers=auth(seed.guardian_token)
+    )
+    assert listing.status_code == 200, listing.text
+    assert [row["storybook_title"] for row in listing.json()] == ["Open Shelf"]
+
+
+async def test_report_own_unassigned_book_is_accepted(
+    client: AsyncClient, sessions: async_sessionmaker[AsyncSession], seed: Seed
+) -> None:
+    """A book unassigned after download may still be reported and listed."""
+    async with sessions() as s:
+        assignment = await s.scalar(
+            select(StorybookAssignment).where(
+                StorybookAssignment.child_profile_id == seed.child_profile_id,
+                StorybookAssignment.storybook_id == seed.storybook_id,
+            )
+        )
+        assert assignment is not None
+        await s.delete(assignment)
+        await s.commit()
+
+    resp = await client.put(
+        "/api/v1/device-downloads",
+        json={
+            "device_id": "device-1",
+            "profile_id": str(seed.child_profile_id),
+            "storybook_id": seed.storybook_id,
+        },
+        headers=auth(seed.child_token),
+    )
+
+    assert resp.status_code == 204, resp.text
+    listing = await client.get(
+        "/api/v1/device-downloads", headers=auth(seed.guardian_token)
+    )
+    assert listing.status_code == 200, listing.text
+    assert [row["storybook_title"] for row in listing.json()] == ["The Lantern Cave"]
+
+
+async def test_list_gives_no_title_for_another_familys_book(
+    client: AsyncClient, sessions: async_sessionmaker[AsyncSession], seed: Seed
+) -> None:
+    """A stored row naming another family's private book lists without a title."""
+    await _insert_row(
+        sessions,
+        profile_id=seed.other_child_profile_id,
+        storybook_id=seed.storybook_id,
+        device_id="device-b",
+    )
+
+    resp = await client.get(
+        "/api/v1/device-downloads", headers=auth(seed.other_guardian_token)
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert [(row["storybook_id"], row["storybook_title"]) for row in resp.json()] == [
+        (seed.storybook_id, None)
+    ]
+
+
+async def test_list_strips_sentinels_from_title(
+    client: AsyncClient, sessions: async_sessionmaker[AsyncSession], seed: Seed
+) -> None:
+    await _add_book(
+        sessions,
+        storybook_id="slotted-title",
+        family_id=seed.family_id,
+        title=f"{wrap('HERO', 'Explorer')}'s Trip",
+        approved_by=seed.admin_user_id,
+    )
+    await _insert_row(
+        sessions,
+        profile_id=seed.child_profile_id,
+        storybook_id="slotted-title",
+        device_id="device-1",
+    )
+
+    resp = await client.get(
+        "/api/v1/device-downloads", headers=auth(seed.guardian_token)
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert "{~" not in resp.text
+    assert [row["storybook_title"] for row in resp.json()] == ["Explorer's Trip"]

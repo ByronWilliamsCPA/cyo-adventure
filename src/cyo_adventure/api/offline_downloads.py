@@ -12,7 +12,8 @@ device-authorization token); see ``DeviceDownload``'s docstring in
 Report/remove is ownership-scoped like ``flags.py``: a guardian or a child
 may report for a profile they own (``authorize_profile``). List is
 guardian/admin-only and family-scoped, mirroring
-``device_grants.py::list_device_grants``.
+``device_grants.py::list_device_grants``. Both report and list are limited to
+books the family may hold: its own, or one shared to the catalog.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from fastapi import APIRouter
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from cyo_adventure.api.deps import Context, Role, authorize_profile, parse_uuid
@@ -29,6 +30,7 @@ from cyo_adventure.api.schemas import (
     DeviceDownloadView,
     error_responses,
 )
+from cyo_adventure.api.sentinel_log import strip_and_log
 from cyo_adventure.core.exceptions import AuthorizationError, ResourceNotFoundError
 from cyo_adventure.db.models import (
     ChildProfile,
@@ -36,6 +38,7 @@ from cyo_adventure.db.models import (
     Storybook,
     StorybookVersion,
 )
+from cyo_adventure.publishing.state_machine import Visibility
 
 router = APIRouter(prefix="/api/v1", tags=["offline-downloads"])
 
@@ -82,9 +85,19 @@ async def report_device_download(body: DeviceDownloadReportBody, ctx: Context) -
     # carrying a real FK to storybook.id. Without this check an unknown id
     # reaches the INSERT and surfaces as an unhandled ForeignKeyViolation
     # (app.py registers no IntegrityError handler), so the caller gets a bare
-    # 500 where the profile branch two lines above correctly gives a 404.
+    # 500 where the profile branch above correctly gives a 404.
     # #VERIFY: test_offline_downloads_api.py::test_report_unknown_book_is_404.
-    if await ctx.session.get(Storybook, body.storybook_id) is None:
+    book = await ctx.session.get(Storybook, body.storybook_id)
+    # #CRITICAL: security: a report is accepted only for a book the profile's
+    # family may hold: its own, or one shared to the catalog. Any other book
+    # gets the same 404 as an unknown id, so the answer does not say whether
+    # it exists. Assignment is deliberately not checked (see the docstring).
+    # #VERIFY: test_offline_downloads_api.py::
+    # test_report_another_familys_book_is_404_like_an_unknown_book.
+    if book is None or (
+        book.family_id != profile.family_id
+        and book.visibility != Visibility.CATALOG.value
+    ):
         msg = "storybook not found"
         raise ResourceNotFoundError(msg)
 
@@ -220,8 +233,18 @@ async def list_device_downloads(ctx: Context) -> list[DeviceDownloadView]:
     names = {profile.id: profile.display_name for profile in profiles}
 
     storybook_ids = {row.storybook_id for row in downloads}
+    # #CRITICAL: security: titles come only from books the family may hold, so
+    # a stored row naming any other book lists with a null title.
+    # #VERIFY: test_offline_downloads_api.py::
+    # test_list_gives_no_title_for_another_familys_book.
     books = await ctx.session.scalars(
-        select(Storybook).where(Storybook.id.in_(storybook_ids))
+        select(Storybook).where(
+            Storybook.id.in_(storybook_ids),
+            or_(
+                Storybook.family_id == ctx.principal.family_id,
+                Storybook.visibility == Visibility.CATALOG.value,
+            ),
+        )
     )
     pairs = [
         (book.id, book.current_published_version)
@@ -242,7 +265,12 @@ async def list_device_downloads(ctx: Context) -> list[DeviceDownloadView]:
             blob = version.blob
             title = blob.get("title") if isinstance(blob, dict) else None
             if isinstance(title, str) and title:
-                titles[version.storybook_id] = title
+                titles[version.storybook_id] = strip_and_log(
+                    title,
+                    at="device_download.storybook_title",
+                    storybook_id=version.storybook_id,
+                    version=version.version,
+                )
 
     return [
         DeviceDownloadView(
