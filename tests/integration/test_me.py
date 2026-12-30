@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_me_returns_guardian_identity(client: AsyncClient, seed: Seed) -> None:
-    """A guardian's /me reflects its role and its family's profile ids."""
+    """A guardian's /me reflects its role and only its family's profile ids."""
     resp = await client.get("/api/v1/me", headers=auth(seed.guardian_token))
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -29,7 +29,7 @@ async def test_me_returns_guardian_identity(client: AsyncClient, seed: Seed) -> 
     assert body["role"] == "guardian"
     assert body["is_admin"] is False
     assert body["family_id"] == str(seed.family_id)
-    assert str(seed.child_profile_id) in body["profile_ids"]
+    assert body["profile_ids"] == [str(seed.child_profile_id)]
 
 
 @pytest.mark.integration

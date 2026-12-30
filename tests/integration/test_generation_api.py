@@ -260,6 +260,32 @@ async def test_pii_in_brief_rejected(client: AsyncClient, seed: Seed) -> None:
     assert resp.status_code == 422, resp.text
 
 
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_brief_is_screened_against_the_callers_own_child_names(
+    client: AsyncClient, seed: Seed
+) -> None:
+    """Family B's child name does not count against family A's brief.
+
+    The seeded profiles are "Reader A" (family A) and "Reader B" (family B).
+    """
+
+    async def _create_as_family_a(child_name: str) -> int:
+        brief = {
+            **_BRIEF_PAYLOAD,
+            "premise": f"{child_name} ventures into a mysterious cave.",
+        }
+        resp = await client.post(
+            "/api/v1/concepts",
+            json={"brief": brief},
+            headers=auth(seed.guardian_token),
+        )
+        return resp.status_code
+
+    assert await _create_as_family_a("Reader B") == 201
+    assert await _create_as_family_a("Reader A") == 422
+
+
 # ---------------------------------------------------------------------------
 # Test 6: Validate endpoint
 # ---------------------------------------------------------------------------

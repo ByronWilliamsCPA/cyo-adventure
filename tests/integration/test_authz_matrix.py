@@ -1552,6 +1552,12 @@ _CROSS_FAMILY_IDS = [f"{method} {path}" for method, path in _CROSS_FAMILY_ROUTE_
 # #CRITICAL: security: a new route fails the suite until it is classified here,
 # so it cannot land without a decision about family isolation.
 # #VERIFY: test_every_route_has_exactly_one_isolation_class.
+#
+# Limits of the named entries: the guard proves that the named test exists, not
+# that it is sufficient, and one test covers one identifier. A route that takes
+# several is named for one of them: /story-requests/authored names the anchor
+# storybook test, and PUT /device-downloads names the book test. Review any
+# further identifier by hand.
 
 # Value: "<file in tests/integration>::<test function>".
 _ISOLATION_TESTS: dict[tuple[str, str], str] = {
@@ -1589,8 +1595,16 @@ _ISOLATION_TESTS: dict[tuple[str, str], str] = {
         "test_deletion_drill.py::test_delete_my_family_leaves_other_families_untouched"
     ),
     ("POST", "/api/v1/me/family/invite-guardian"): (
+        "test_me_invite_guardian_api.py::test_invite_guardian_two_families_stay_isolated"
+    ),
+    ("GET", "/api/v1/me"): "test_me.py::test_me_returns_guardian_identity",
+    ("POST", "/api/v1/onboarding"): (
         "test_me_invite_guardian_api.py::"
-        "test_invite_guardian_is_hard_scoped_to_callers_own_family"
+        "test_guardian_invited_user_binds_to_awaiting_approval_not_active"
+    ),
+    ("POST", "/api/v1/concepts"): (
+        "test_generation_api.py::"
+        "test_brief_is_screened_against_the_callers_own_child_names"
     ),
     ("GET", "/api/v1/me/progress"): (
         "test_profiles.py::test_progress_never_includes_another_familys_reading"
@@ -1667,11 +1681,8 @@ _ISOLATION_TESTS: dict[tuple[str, str], str] = {
 
 _OWN_ONLY_ROUTE_KEYS: frozenset[tuple[str, str]] = frozenset(
     {
-        ("GET", "/api/v1/me"),
         ("POST", "/api/v1/me/reading-time"),
-        ("POST", "/api/v1/onboarding"),
         ("POST", "/api/v1/consent/kws/start"),
-        ("POST", "/api/v1/concepts"),
         ("POST", "/api/v1/profiles"),
     }
 )
