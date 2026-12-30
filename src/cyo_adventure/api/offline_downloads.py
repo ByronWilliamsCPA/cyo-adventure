@@ -94,6 +94,13 @@ async def report_device_download(body: DeviceDownloadReportBody, ctx: Context) -
     # it exists. Assignment is deliberately not checked (see the docstring).
     # #VERIFY: test_offline_downloads_api.py::
     # test_report_another_familys_book_is_404_like_an_unknown_book.
+    #
+    # Visibility is read as it is now, not as it was at download time. A
+    # catalog book that is recalled and re-approved with family visibility
+    # therefore answers another family's repeat report with 404, and GET lists
+    # their existing row with a null title. The row stays, its updated_at stops
+    # advancing, and DELETE still removes it. The reader only logs the 404; the
+    # guardian devices page shows the book id in place of the title.
     if book is None or (
         book.family_id != profile.family_id
         and book.visibility != Visibility.CATALOG.value
