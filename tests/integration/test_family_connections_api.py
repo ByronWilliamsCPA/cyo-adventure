@@ -283,3 +283,26 @@ async def test_third_family_guardian_cannot_revoke_a_connections_consent(
     assert None not in before
     assert await _consent_columns(sessions, connection_id) == before
     assert await fetch_events(sessions, "family_connection_changed") == []
+
+
+async def test_mine_list_never_shows_another_pairs_connection(
+    client: AsyncClient,
+    sessions: async_sessionmaker[AsyncSession],
+    seed: Seed,
+    stranger: Stranger,
+) -> None:
+    """GET /family-connections/mine holds only connections of the caller's family."""
+    connection_id = await _connection_between_a_and_b(sessions, seed, consented=False)
+
+    third = await client.get(
+        "/api/v1/family-connections/mine", headers=auth(stranger.guardian_token)
+    )
+    assert third.status_code == 200, third.text
+    assert third.json()["connections"] == []
+
+    # Control: a party to the connection does see it.
+    party = await client.get(
+        "/api/v1/family-connections/mine", headers=auth(seed.guardian_token)
+    )
+    assert party.status_code == 200, party.text
+    assert str(connection_id) in party.text

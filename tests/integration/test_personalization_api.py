@@ -2712,3 +2712,24 @@ async def test_ring1_character_name_is_dropped_when_the_name_is_unsafe(
         f"an unsafe character name reached a ring-1 payload: {unsafe_name!r}"
     )
     assert unsafe_name not in resp.text
+
+
+async def test_receive_toggle_only_ever_touches_the_callers_family(
+    client: AsyncClient,
+    sessions: async_sessionmaker[AsyncSession],
+    seed: Seed,
+    stranger: Stranger,
+) -> None:
+    """The family receive switch is read and written for the caller alone."""
+    for token in (seed.other_guardian_token, stranger.guardian_token):
+        resp = await client.put(_RECEIVE, json={"enabled": False}, headers=auth(token))
+        assert resp.status_code == 200, resp.text
+
+    async with sessions() as session:
+        own = await session.get(Family, seed.family_id)
+        assert own is not None
+        assert own.personalization_receive_enabled is True
+
+    resp = await client.get(_RECEIVE, headers=auth(seed.guardian_token))
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"enabled": True}

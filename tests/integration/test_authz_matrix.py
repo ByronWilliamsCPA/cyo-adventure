@@ -1512,6 +1512,9 @@ _CROSS_FAMILY_ROUTE_KEYS: list[tuple[str, str]] = [
     ("PATCH", "/api/v1/characters/{character_id}"),
     ("POST", "/api/v1/characters/{character_id}/activate"),
     ("POST", "/api/v1/characters/{character_id}/retire"),
+    ("GET", "/api/v1/completions/{profile_id}"),
+    ("DELETE", "/api/v1/profiles/{profile_id}"),
+    ("GET", "/api/v1/storybooks/{storybook_id}/versions/{version}"),
 ]
 
 # Every key referenced above must actually be an authorized (guardian-eligible)
@@ -1610,6 +1613,7 @@ _CROSS_FAMILY_CHILD_ROUTE_KEYS: list[tuple[str, str]] = [
     ("PATCH", "/api/v1/characters/{character_id}"),
     ("POST", "/api/v1/characters/{character_id}/activate"),
     ("POST", "/api/v1/characters/{character_id}/retire"),
+    ("GET", "/api/v1/completions/{profile_id}"),
 ]
 
 # Every key referenced above must actually be a child-eligible route in

@@ -17,12 +17,13 @@ from sqlalchemy import select
 from cyo_adventure.core.config import settings
 from cyo_adventure.db.models import (
     ChildProfile,
+    Completion,
     Family,
     KwsVerification,
     StorybookAssignment,
     User,
 )
-from tests.integration.conftest import Seed, auth, mint_device_token
+from tests.integration.conftest import Seed, Stranger, auth, mint_device_token
 
 if TYPE_CHECKING:
     from httpx import AsyncClient
@@ -1361,3 +1362,34 @@ async def test_update_ring_goal_days_rejects_above_six(
         headers=guardian,
     )
     assert resp.status_code == 422
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_progress_never_includes_another_familys_reading(
+    client: AsyncClient,
+    sessions: async_sessionmaker[AsyncSession],
+    seed: Seed,
+    stranger: Stranger,
+) -> None:
+    """GET /me/progress counts the calling child's own rows only."""
+    async with sessions() as session:
+        session.add(
+            Completion(
+                child_profile_id=seed.child_profile_id,
+                storybook_id=seed.storybook_id,
+                version=seed.version,
+                ending_id="e_treasure_found",
+            )
+        )
+        await session.commit()
+
+    for token in (seed.other_child_token, stranger.child_token):
+        resp = await client.get("/api/v1/me/progress", headers=auth(token))
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["books"] == []
+        assert resp.json()["totals"] == {"books_finished": 0, "endings_found": 0}
+
+    own = await client.get("/api/v1/me/progress", headers=auth(seed.child_token))
+    assert own.status_code == 200, own.text
+    assert own.json()["totals"]["endings_found"] == 1
