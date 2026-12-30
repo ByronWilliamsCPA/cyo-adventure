@@ -46,6 +46,10 @@ force is worse than no document. The 90-day maximum is shared with the org-wide
 `ignore-expiry-horizon-days` default in the reusable container-security workflow, and this
 repository pins it explicitly rather than inheriting it.
 
+Python package acceptances live in two other files: `osv-scanner.toml`, where `ignoreUntil` ends
+the exception, and `[tool.pip-audit]` in `pyproject.toml`, which has no expiry. The script does not
+read either file, so keep `ignoreUntil` equal to `Reassessment Due` by hand.
+
 **Reopening the gate.** Reassess the entry: re-verify fix status, reachability, and
 severity against current sources; record what was checked, on what date, and what
 evidence would change the verdict; then set a new `Reassessment Due` date within 90 days
@@ -56,6 +60,110 @@ To add new entries, see the [known-vulnerabilities template](https://github.com/
 in the `.github/` directory.
 
 ## Active Entries
+
+## CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9) | pillow | Medium
+
+| Field | Value |
+|-------|-------|
+| **CVE ID** | CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9) |
+| **Package** | pillow |
+| **Affected Version** | 13.0.0, as locked in `uv.lock` (the advisory covers every release up to 13.0.0) |
+| **Fixed Version** | None released. The fix is merged upstream (python-pillow/Pillow#10641) and 13.0.0 is still the newest release |
+| **Severity** | Medium |
+| **CVSS Score** | 5.7 (CVSS 4.0) |
+| **Discovered** | 2026-12-30 |
+| **Last Reassessed** | 2026-12-30 |
+| **Reassessment Due** | 2027-02-28 |
+| **Blocking Release** | No |
+
+### Description
+
+`PIL.ImageMath` crashes the Python process when a division or modulo has the
+smallest 32-bit integer on the left and -1 on the right. An attacker can supply
+that value through a crafted TIFF, but only an application that runs such an
+`ImageMath` expression is affected. The effect is a crash; the advisory
+reports no data exposure.
+
+### Impact on This Project
+
+Pillow is a production dependency, but the vulnerable module is not used.
+Checked on 2026-12-30:
+
+1. **The application never uses `ImageMath`.** Pillow is imported in one source
+   file, `src/cyo_adventure/covers/optimize.py`, which opens a cover image,
+   converts it to RGB, resizes it and saves it as WebP.
+2. **No installed package uses it either.** A search of the full development
+   environment found `ImageMath` only in Pillow's own `ImageMath.py`.
+
+### Remediation Plan
+
+- [ ] When a Pillow release newer than 13.0.0 ships with the fix, upgrade and
+  delete this entry, the `osv-scanner.toml` block and the ID in
+  `[tool.pip-audit]`.
+- [ ] Reassess by 2027-02-28: check for a release, and confirm that `ImageMath`
+  is still unused.
+
+### Why Not Fixed Yet
+
+There is no release to upgrade to. Building Pillow from an unreleased commit
+would replace a signed wheel with a local build of an image-parsing library, a
+larger risk than a crash in a module this project does not call.
+
+### References
+
+- [GHSA-rr9w-vmjp-9cg9](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+- [Pillow pull request 10641 (the fix)](https://github.com/python-pillow/Pillow/pull/10641)
+
+---
+
+## GHSA-g75f-g53v-794x | bleach | Medium
+
+| Field | Value |
+|-------|-------|
+| **CVE ID** | None assigned; tracked as GHSA-g75f-g53v-794x |
+| **Package** | bleach |
+| **Affected Version** | 6.4.0, as locked in `uv.lock` (the advisory covers 6.3.0 to 6.4.0) |
+| **Fixed Version** | None released; 6.4.0 is the newest release |
+| **Severity** | Medium |
+| **CVSS Score** | 4.3 (CVSS 3.1) |
+| **Discovered** | 2026-12-30 |
+| **Last Reassessed** | 2026-12-30 |
+| **Reassessment Due** | 2027-02-28 |
+| **Blocking Release** | No |
+
+### Description
+
+`bleach.linkify()` called with `parse_email=True` uses a regular expression that
+takes very long on crafted text, so an attacker who controls that text can tie up
+a CPU. `bleach.clean()` is not affected.
+
+### Impact on This Project
+
+Not reachable, and not in production. Checked on 2026-12-30:
+
+1. **It is not in the production image.** bleach arrives only through the `dev`
+   extra (`jupyter`, through `nbconvert`). The Dockerfile installs with
+   `uv sync --frozen --no-dev --extra api`, which does not include it.
+2. **The affected function is not called.** Nothing in `src/`, `scripts/` or
+   `tests/` imports bleach, and `nbconvert` uses only `bleach.clean()`.
+
+### Remediation Plan
+
+- [ ] When a fixed bleach release ships, upgrade and delete this entry, the
+  `osv-scanner.toml` block and the ID in `[tool.pip-audit]`.
+- [ ] Reassess by 2027-02-28: check for a release. If there is still none,
+  consider removing `jupyter` from the `dev` extra, which removes bleach.
+
+### Why Not Fixed Yet
+
+There is no release to upgrade to. Downgrading below 6.3.0 would avoid this
+advisory but hold a sanitizer at an old version for a function nobody calls.
+
+### References
+
+- [GHSA-g75f-g53v-794x](https://github.com/advisories/GHSA-g75f-g53v-794x)
+
+---
 
 ## CVE-2026-76642, CVE-2026-78408, CVE-2026-78409, CVE-2026-78410 | libuuid1 | High
 
@@ -668,3 +776,4 @@ re-verified rather than carried forward:
 | 2026-10-31  | Claude Code    | Base-image refresh to `sha256:d3f085aa` (#853). Resolved CVE-2026-66046: Debian fixed it on trixie-security in expat 2.9.0-1~deb13u1 (DSA-6566-1) and the image ships that build; suppression deleted. The refresh also cleared the unsuppressed OpenSSL CVE-2026-75804/84782 (DSA-6531-1). Added CVE-2026-76642/78408/78409/78410 (util-linux, reported against `libuuid1`): `<no-dsa>` Minor on trixie, fixed only in forky/sid; not reachable because `libuuid1` is the image's only util-linux package and nothing shells out. |
 | 2026-10-31  | Claude Code    | Reassessed the three entries due 2026-11-08. CVE-2026-11822 and CVE-2026-11824 (`libsqlite3-0`): resolved, Debian now lists trixie fixed in sqlite3 3.46.1-7+deb13u2 and the base ships that build; suppressions deleted. CVE-2025-69720 (ncurses): re-accepted to 2027-01-29, Debian `<no-dsa>` Minor on trixie; description corrected to the `infocmp` CLI overflow it actually is, and the entry now records that `/usr/bin/infocmp` is present in the image but unreachable (no shell, no subprocess). |
 | 2026-11-07  | Claude Code    | Assessed nine HIGHs that entered the feed between the 2026-11-01 and 2026-11-04 scans of `main`. Accepted CVE-2026-113351/115506/117610/118370 (libexpat1) to 2027-02-05 on an owner decision: reachable only through botocore parsing Cloudflare R2's TLS-verified S3 responses; this corrects the 2026-10-02 claim that nothing at runtime parses XML. Accepted CVE-2026-119373/119374/119379 (libsqlite3-0) to 2027-02-05: no `sqlite3` import in `src/` or in any of the 68 runtime packages. Did NOT accept CVE-2026-85091 or CVE-2026-76844 (zlib1g): Debian fixed both on trixie-security (DSA-6613-1, 1:1.3.dfsg+really1.3.1-1+deb13u1), so per the fixable-findings rule they wait for a base-image refresh; neither the pinned image nor the mirror's current `sha256:f217d02a` carries the fix yet. |
+| 2026-12-30  | Claude Code    | Accepted GHSA-g75f-g53v-794x (bleach, development only) and CVE-2026-137940 (pillow, `ImageMath` never used) to 2027-02-28: neither has a fixed release. The npm findings from the same scan (vite, axios, minimatch, parse5, semver) were fixed by upgrading, not accepted. |

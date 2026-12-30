@@ -48,7 +48,30 @@
 # ============================================================================
 # Add your project's vulnerability exceptions below this line
 
-# No project-specific exceptions currently active.
+# Each entry here has a matching entry in docs/known-vulnerabilities.md and an ID in
+# pyproject.toml [tool.pip-audit].ignore-vuln. Keep the three together.
+#
+# #CRITICAL: security: ignoreUntil is what ends these exceptions. After that date
+# osv-scanner reports the finding again and the scan fails.
+# #VERIFY: it equals the entry's "Reassessment Due" date. Nothing checks that
+# automatically; scripts/check_known_vulnerabilities.py does not read this file.
+#
+# #EDGE: compatibility: newer scanner docs call this key effectiveUntil. Version 2.7.0,
+# used in CI, rejects that name and then ignores this whole file.
+# #VERIFY: the scan log says "Loaded filter from" for this file, not "Ignored invalid
+# config file".
+
+[[IgnoredVulns]]
+id = "GHSA-g75f-g53v-794x"
+ignoreUntil = 2027-02-28
+reason = "bleach 6.4.0: slow linkify(parse_email=True). No fixed release. Development-only dependency (jupyter), not in the production image, and linkify is never called."
+
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+ignoreUntil = 2027-02-28
+reason = "pillow 13.0.0: ImageMath integer division crash (CVE-2026-137940). Fixed upstream but not released. The application never uses ImageMath."
+
+# Removed exceptions, kept for the record:
 # CVE-2022-42969, PYSEC-2022-42969, and GHSA-w596-4wvx-j9j6 were removed on the
 # stated grounds that "the interrogate/py transitive dependency that triggered
 # them is no longer present in the dependency tree". That premise is FALSE, and

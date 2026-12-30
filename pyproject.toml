@@ -1097,6 +1097,19 @@ ignore_names = [
     "__*__",  # dunders, invoked by the interpreter
 ]
 
+# pip-audit exceptions. The shared python-ci.yml workflow reads this list and passes
+# each ID to pip-audit as --ignore-vuln; pip-audit itself does not read this table.
+# Every ID needs an entry in docs/known-vulnerabilities.md and a matching block in
+# osv-scanner.toml.
+# #CRITICAL: security: pip-audit has no expiry, so an ID stays ignored until removed.
+# #VERIFY: scripts/check_known_vulnerabilities.py fails once the documented
+# "Reassessment Due" date passes; on a fixed release, delete the ID here.
+[tool.pip-audit]
+ignore-vuln = [
+    "GHSA-g75f-g53v-794x", # bleach 6.4.0, development only, no fixed release
+    "CVE-2026-137940", # pillow 13.0.0 ImageMath, never used, fix not released
+]
+
 # UV Configuration
 [tool.uv]
 # Note: UV now recommends using [dependency-groups] instead of dev-dependencies
