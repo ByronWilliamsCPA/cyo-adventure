@@ -79,9 +79,12 @@ mismatch (e.g. ``assign_storybook`` and ``update_profile`` both re-check
 
 from __future__ import annotations
 
+import ast
 import uuid
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -1528,6 +1531,245 @@ assert all(
 ), "a _CROSS_FAMILY_ROUTE_KEYS entry is not guardian-eligible"
 
 _CROSS_FAMILY_IDS = [f"{method} {path}" for method, path in _CROSS_FAMILY_ROUTE_KEYS]
+
+
+# ---------------------------------------------------------------------------
+# Family-isolation classification
+# ---------------------------------------------------------------------------
+#
+# Every ROUTE_TABLE key belongs to exactly one of four groups:
+#
+# * swept: family data, covered by _CROSS_FAMILY_ROUTE_KEYS above;
+# * covered by name (_ISOLATION_TESTS): family data, proved by the named test;
+# * own-only: the request carries no identifier that could name another
+#   family's data, and the handler reads back nothing stored for a family
+#   beyond what the caller's own token names;
+# * admin-only: only Role.ADMIN passes the route's gate.
+#
+# A route that lists or aggregates family rows, or acts on all of them, is not
+# own-only even though it takes no id: a missing filter would expose it.
+#
+# #CRITICAL: security: a new route fails the suite until it is classified here,
+# so it cannot land without a decision about family isolation.
+# #VERIFY: test_every_route_has_exactly_one_isolation_class.
+
+# Value: "<file in tests/integration>::<test function>".
+_ISOLATION_TESTS: dict[tuple[str, str], str] = {
+    ("GET", "/api/v1/family-connections/mine"): (
+        "test_family_connections_api.py::"
+        "test_mine_list_never_shows_another_pairs_connection"
+    ),
+    ("POST", "/api/v1/family-connections/{connection_id}/consent"): (
+        "test_family_connections_api.py::"
+        "test_third_family_guardian_cannot_consent_to_a_connection"
+    ),
+    ("DELETE", "/api/v1/family-connections/{connection_id}/consent"): (
+        "test_family_connections_api.py::"
+        "test_third_family_guardian_cannot_revoke_a_connections_consent"
+    ),
+    ("POST", "/api/v1/concepts/{concept_id}/generate"): (
+        "test_generation_api.py::test_cross_family_cannot_generate_on_other_concept"
+    ),
+    ("GET", "/api/v1/generation-jobs"): (
+        "test_generation_api.py::test_list_jobs_is_family_scoped"
+    ),
+    ("GET", "/api/v1/generation-jobs/{job_id}"): (
+        "test_generation_api.py::test_cross_family_cannot_read_generation_job"
+    ),
+    ("POST", "/api/v1/storybooks/{storybook_id}/versions/{version}/validate"): (
+        "test_generation_api.py::test_validate_cross_family_blocked"
+    ),
+    ("GET", "/api/v1/guardian/books"): (
+        "test_guardian_books_api.py::test_cross_family_guardian_sees_only_own_books"
+    ),
+    ("GET", "/api/v1/me/export"): (
+        "test_deletion_drill.py::test_export_my_family_holds_only_the_callers_family"
+    ),
+    ("DELETE", "/api/v1/me/family"): (
+        "test_deletion_drill.py::test_delete_my_family_leaves_other_families_untouched"
+    ),
+    ("POST", "/api/v1/me/family/invite-guardian"): (
+        "test_me_invite_guardian_api.py::"
+        "test_invite_guardian_is_hard_scoped_to_callers_own_family"
+    ),
+    ("GET", "/api/v1/me/progress"): (
+        "test_profiles.py::test_progress_never_includes_another_familys_reading"
+    ),
+    ("GET", "/api/v1/profiles"): (
+        "test_authz_matrix.py::test_profile_list_excludes_other_families"
+    ),
+    ("GET", "/api/v1/profiles/story-status"): (
+        "test_profiles.py::test_story_status_cross_family_profile_never_appears"
+    ),
+    ("DELETE", "/api/v1/characters/{character_id}"): (
+        "test_characters_api.py::test_cross_family_guardian_cannot_delete_character"
+    ),
+    ("GET", "/api/v1/families/me/personalization-receive"): (
+        "test_personalization_api.py::"
+        "test_receive_toggle_only_ever_touches_the_callers_family"
+    ),
+    ("PUT", "/api/v1/families/me/personalization-receive"): (
+        "test_personalization_api.py::"
+        "test_receive_toggle_only_ever_touches_the_callers_family"
+    ),
+    ("PUT", "/api/v1/device-downloads"): (
+        "test_offline_downloads_api.py::"
+        "test_report_another_familys_book_is_404_like_an_unknown_book"
+    ),
+    ("DELETE", "/api/v1/device-downloads"): (
+        "test_offline_downloads_api.py::test_remove_never_touches_another_familys_row"
+    ),
+    ("GET", "/api/v1/device-downloads"): (
+        "test_offline_downloads_api.py::test_list_never_leaks_another_familys_rows"
+    ),
+    ("GET", "/api/v1/notifications"): (
+        "test_notifications_api.py::test_feed_never_includes_another_familys_events"
+    ),
+    ("GET", "/api/v1/notifications/stream"): (
+        "test_notifications_api.py::test_stream_never_includes_another_familys_events"
+    ),
+    ("GET", "/api/v1/families/me/reading-summary"): (
+        "test_reading_history_api.py::"
+        "test_reading_summary_never_includes_another_familys_child"
+    ),
+    ("GET", "/api/v1/families/me/budget"): (
+        "test_story_requests_budget.py::"
+        "test_budget_endpoint_never_counts_or_lists_another_family"
+    ),
+    ("POST", "/api/v1/story-requests"): (
+        "test_story_requests_api.py::test_create_rejects_cross_family_profile"
+    ),
+    ("GET", "/api/v1/story-requests"): (
+        "test_story_requests_api.py::test_list_is_family_scoped_for_every_caller"
+    ),
+    ("POST", "/api/v1/story-requests/authored"): (
+        "test_series_requests.py::test_authored_anchor_cross_family_is_404"
+    ),
+    ("POST", "/api/v1/story-requests/{request_id}/approve"): (
+        "test_story_requests_api.py::test_approve_cross_family_is_404"
+    ),
+    ("POST", "/api/v1/story-requests/{request_id}/decline"): (
+        "test_story_requests_api.py::test_decline_cross_family_is_404"
+    ),
+    ("POST", "/api/v1/child-sessions"): (
+        "test_child_sessions.py::test_stranger_guardian_cannot_mint_family_a_profile"
+    ),
+    ("POST", "/api/v1/device-grants"): (
+        "test_device_grants.py::test_guardian_cannot_mint_other_family"
+    ),
+    ("GET", "/api/v1/device-grants"): (
+        "test_device_grants.py::test_list_returns_only_own_family_active_grants"
+    ),
+    ("DELETE", "/api/v1/device-grants/{grant_id}"): (
+        "test_device_grants.py::test_revoke_other_family_grant_is_404"
+    ),
+}
+
+_OWN_ONLY_ROUTE_KEYS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/api/v1/me"),
+        ("POST", "/api/v1/me/reading-time"),
+        ("POST", "/api/v1/onboarding"),
+        ("POST", "/api/v1/consent/kws/start"),
+        ("POST", "/api/v1/concepts"),
+        ("POST", "/api/v1/profiles"),
+    }
+)
+
+_ADMIN_ONLY_ROUTE_KEYS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/api/v1/admin/families"),
+        ("POST", "/api/v1/admin/families"),
+        ("PATCH", "/api/v1/admin/families/{family_id}"),
+        ("GET", "/api/v1/admin/users"),
+        ("POST", "/api/v1/admin/users"),
+        ("PATCH", "/api/v1/admin/users/{user_id}"),
+        ("GET", "/api/v1/admin/profiles"),
+        ("POST", "/api/v1/admin/profiles"),
+        ("PATCH", "/api/v1/admin/profiles/{profile_id}"),
+        ("GET", "/api/v1/admin/family-connections"),
+        ("POST", "/api/v1/admin/family-connections"),
+        ("DELETE", "/api/v1/admin/family-connections/{connection_id}"),
+        ("GET", "/api/v1/admin/moderation-thresholds"),
+        ("PUT", "/api/v1/admin/moderation-thresholds/{age_band}"),
+        ("DELETE", "/api/v1/admin/moderation-thresholds/{age_band}"),
+        ("GET", "/api/v1/admin/moderation/dashboard"),
+        ("GET", "/api/v1/admin/audit"),
+        ("POST", "/api/v1/admin/rescreen"),
+        ("POST", "/api/v1/admin/remoderate/{storybook_id}/{version}"),
+        ("GET", "/api/v1/admin/moderation/noise-floor"),
+        ("PUT", "/api/v1/admin/moderation/noise-floor"),
+        ("GET", "/api/v1/admin/moderation/suggestions"),
+        ("GET", "/api/v1/admin/provider-allowlist"),
+        ("POST", "/api/v1/admin/provider-allowlist"),
+        ("PUT", "/api/v1/admin/provider-allowlist/{entry_id}"),
+        ("DELETE", "/api/v1/admin/provider-allowlist/{entry_id}"),
+        ("POST", "/api/v1/admin/generation-jobs/{job_id}/force-fail"),
+        ("GET", "/api/v1/admin/flags"),
+        ("POST", "/api/v1/admin/flags/{flag_id}/resolve"),
+        ("GET", "/api/v1/review-queue"),
+        ("GET", "/api/v1/admin/story-requests"),
+        ("POST", "/api/v1/story-requests/{request_id}/authoring-plan"),
+        ("GET", "/api/v1/admin/storybooks"),
+        ("POST", "/api/v1/storybooks/{storybook_id}/approve"),
+        ("POST", "/api/v1/storybooks/{storybook_id}/archive"),
+        ("POST", "/api/v1/storybooks/{storybook_id}/recall"),
+        ("POST", "/api/v1/storybooks/{storybook_id}/send-back"),
+        ("POST", "/api/v1/storybooks/{storybook_id}/submit"),
+        ("GET", "/api/v1/admin/outstanding-decisions"),
+        ("POST", "/api/v1/storybooks/{storybook_id}/versions/{version}/cover"),
+        ("GET", "/api/v1/storybooks/{storybook_id}/versions/{version}/cover"),
+        ("POST", "/api/v1/storybooks/{storybook_id}/versions/{version}/cover/approve"),
+    }
+)
+
+
+async def test_every_route_has_exactly_one_isolation_class() -> None:
+    """ROUTE_TABLE and the isolation classification must name the same routes."""
+    classified = [
+        *_CROSS_FAMILY_ROUTE_KEYS,
+        *_ISOLATION_TESTS,
+        *_OWN_ONLY_ROUTE_KEYS,
+        *_ADMIN_ONLY_ROUTE_KEYS,
+    ]
+    repeated = sorted(key for key, count in Counter(classified).items() if count > 1)
+    assert not repeated, f"routes classified more than once: {repeated}"
+    unclassified = sorted(set(ROUTE_TABLE) - set(classified))
+    assert not unclassified, (
+        "routes with no family-isolation classification (add to "
+        "_CROSS_FAMILY_ROUTE_KEYS, _ISOLATION_TESTS, _OWN_ONLY_ROUTE_KEYS or "
+        f"_ADMIN_ONLY_ROUTE_KEYS): {unclassified}"
+    )
+    stale = sorted(set(classified) - set(ROUTE_TABLE))
+    assert not stale, f"classified routes that are not in ROUTE_TABLE: {stale}"
+
+
+async def test_admin_only_routes_admit_only_admins() -> None:
+    """A route classified admin-only must not admit a family role."""
+    wrong = sorted(
+        key
+        for key in _ADMIN_ONLY_ROUTE_KEYS
+        if ROUTE_TABLE[key].allowed_roles != frozenset({Role.ADMIN})
+    )
+    assert not wrong, f"classified admin-only but other roles pass: {wrong}"
+
+
+async def test_named_isolation_tests_exist() -> None:
+    """Each named test must be a real test function in the named file."""
+    missing: list[str] = []
+    for reference in sorted(set(_ISOLATION_TESTS.values())):
+        file_name, _, function_name = reference.partition("::")
+        path = Path(__file__).parent / file_name
+        functions: set[str] = set()
+        if path.is_file():
+            functions = {
+                node.name
+                for node in ast.parse(path.read_text(encoding="utf-8")).body
+                if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+            }
+        if not function_name.startswith("test_") or function_name not in functions:
+            missing.append(reference)
+    assert not missing, f"named isolation tests that do not exist: {missing}"
 
 
 @pytest.mark.parametrize(
