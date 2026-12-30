@@ -1006,6 +1006,28 @@ describe('useApi baseURL selection', () => {
   })
 })
 
+describe('useApi request dispatch timing', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('sends without waiting on an XSRF cookie lookup this API never uses', async () => {
+    // jsdom has no Cookie Store API, so supply the one Chromium has: axios
+    // only takes its asynchronous lookup path when `cookieStore.get` exists.
+    const cookieGet = vi.fn(() => new Promise<null>(() => {}))
+    vi.stubGlobal('cookieStore', { get: cookieGet })
+    const send = vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(() => {})
+
+    const { result } = renderHook(() => useApi())
+    void result.current.get('/v1/library')
+
+    // The lookup above never settles, so a request that waits on it is never sent.
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1))
+    expect(cookieGet).not.toHaveBeenCalled()
+  })
+})
+
 describe('useApi request interceptor', () => {
   afterEach(() => {
     localStorage.clear()
