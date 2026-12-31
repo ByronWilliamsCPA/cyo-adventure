@@ -47,7 +47,9 @@ COPY --from=ghcr.io/astral-sh/uv:0.8.17@sha256:db99140470350437166de1fc646323ecb
 # against digest sha256:d66d6403, which is unchanged on all three counts:
 # /usr/bin/python3.14 real, /usr/bin/python3 a symlink to it, no /opt/python.
 # The 2026-09-02 digest moves Python 3.14.6 -> 3.14.7 and OpenSSL 3.5.6 ->
-# 3.5.7, so the fips-image-floor probe's `>= 3.5` assertion still holds).
+# 3.5.7, so the fips-image-floor probe's `>= 3.5` assertion still holds;
+# re-verified 2026-12-30 against digest sha256:8240ee17, unchanged on all three
+# counts, with Python 3.14.10 -> 3.14.11 and OpenSSL 3.5.7 -> 3.5.10).
 # On any base-image bump, re-verify the interpreter path in the new image
 # and keep this symlink, UV_PYTHON, and the fips-image-floor probe in
 # .github/workflows/fips-compatibility.yml in sync with it.
@@ -83,7 +85,7 @@ RUN uv sync --frozen --no-dev --extra api
 # =============================================================================
 # DHI hardened Python image: ~95% CVE reduction vs python:3.14-slim, ships 150
 # CA certs, no shell. Mirror syncs weekly from dhi.io/python:3.14-debian13.
-FROM ghcr.io/byronwilliamscpa/dhi-python:3.14-debian13@sha256:f217d02ab7182e96441f97c483c89817b7b4a2bb20659f30bc0050d96230e4e0
+FROM ghcr.io/byronwilliamscpa/dhi-python:3.14-debian13@sha256:8240ee17fbad01344806fc130aa1080e3718fad5f23caba5f97689d3b4fd737b
 
 # Metadata labels (OCI standard)
 LABEL org.opencontainers.image.title="CYO Adventure"
