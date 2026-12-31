@@ -817,7 +817,7 @@ validation = [
 
 [[package]]
 name = "cyo-adventure"
-version = "0.92.3"
+version = "0.92.4"
 source = { editable = "." }
 dependencies = [
     { name = "cryptography" },

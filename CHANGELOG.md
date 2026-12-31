@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- version list -->
 
+## [0.92.4] - 2026-12-31
+
+### Bug Fixes
+
+- **deps**: Clear dependency advisories in vite, axios, minimatch, bleach and pillow
+  ([#915](https://github.com/ByronWilliamsCPA/cyo-adventure/pull/915),
+  [`8a3667c`](https://github.com/ByronWilliamsCPA/cyo-adventure/commit/8a3667c483f242b5ad437be68d8e01c1f31edb10))
+
+- **deps**: Refresh the dhi-python base image
+  ([#916](https://github.com/ByronWilliamsCPA/cyo-adventure/pull/916),
+  [`f98fa8d`](https://github.com/ByronWilliamsCPA/cyo-adventure/commit/f98fa8d8a4f5c665467a2019a04b9b6afbb3c9f1))
+
+- **offline-downloads**: Limit reports to books the family may hold
+  ([#914](https://github.com/ByronWilliamsCPA/cyo-adventure/pull/914),
+  [`e9afa28`](https://github.com/ByronWilliamsCPA/cyo-adventure/commit/e9afa28c25098ad0c26103da3a779d2077134eda))
+
+
 ## [0.92.3] - 2026-12-15
 
 ### Bug Fixes
@@ -3866,6 +3883,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Safety dependency vulnerability scanning
 - Pre-commit hooks for security validation
 
+[0.92.4]: https://github.com/ByronWilliamsCPA/cyo-adventure/compare/v0.92.3...v0.92.4
 [0.92.3]: https://github.com/ByronWilliamsCPA/cyo-adventure/compare/v0.92.2...v0.92.3
 [0.92.2]: https://github.com/ByronWilliamsCPA/cyo-adventure/compare/v0.92.1...v0.92.2
 [0.92.1]: https://github.com/ByronWilliamsCPA/cyo-adventure/compare/v0.92.0...v0.92.1
