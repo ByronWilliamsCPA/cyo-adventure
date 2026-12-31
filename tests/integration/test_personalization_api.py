@@ -42,7 +42,7 @@ from tests.integration.conftest import Seed, Stranger, auth, mint_device_token
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from httpx import AsyncClient
+    from httpx import AsyncClient, Response
     from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -579,6 +579,185 @@ async def test_revoke_ring2_consent(
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["revoked_at"] is not None
+
+
+async def _foreign_connection(
+    session: AsyncSession, seed: Seed, stranger: Stranger
+) -> FamilyConnection:
+    """A dual-consented connection between families B and C (C is the sharer)."""
+    other = await session.get(ChildProfile, seed.other_child_profile_id)
+    assert other is not None
+    viewer_guardian = await session.scalar(
+        select(User).where(User.authn_subject == seed.other_guardian_token)
+    )
+    sharer_guardian = await session.scalar(
+        select(User).where(User.authn_subject == stranger.guardian_token)
+    )
+    assert viewer_guardian is not None
+    assert sharer_guardian is not None
+    connection = _connection(
+        other.family_id, stranger.family_id, viewer_guardian.id, sharer_guardian.id
+    )
+    session.add(connection)
+    await session.flush()
+    return connection
+
+
+async def test_grant_ring2_consent_on_another_familys_connection_is_403(
+    client: AsyncClient,
+    sessions: async_sessionmaker[AsyncSession],
+    seed: Seed,
+    stranger: Stranger,
+) -> None:
+    """Owning the profile is not enough: the connection must be the caller's."""
+    async with sessions() as session:
+        connection = await _foreign_connection(session, seed, stranger)
+        # Control: a connection on which the caller's family is the sharer.
+        viewer_guardian = await session.scalar(
+            select(User).where(User.authn_subject == seed.other_guardian_token)
+        )
+        sharer_guardian = await session.scalar(
+            select(User).where(User.authn_subject == seed.guardian_token)
+        )
+        other = await session.get(ChildProfile, seed.other_child_profile_id)
+        assert viewer_guardian is not None
+        assert sharer_guardian is not None
+        assert other is not None
+        own_connection = _connection(
+            other.family_id, seed.family_id, viewer_guardian.id, sharer_guardian.id
+        )
+        session.add(own_connection)
+        await session.commit()
+        connection_id = connection.id
+        own_connection_id = own_connection.id
+
+    async def _grant(target: uuid.UUID) -> Response:
+        return await client.post(
+            f"/api/v1/profiles/{seed.child_profile_id}/ring2-consent",
+            json={
+                "family_connection_id": str(target),
+                "covered_slot_types": ["pet_name"],
+                "policy_version": "v1",
+                "signer_name": "Guardian A",
+                "accepted": True,
+            },
+            headers=auth(seed.guardian_token),
+        )
+
+    resp = await _grant(connection_id)
+
+    assert resp.status_code == 403, resp.text
+    async with sessions() as session:
+        rows = (await session.scalars(select(PersonalizationDisclosureConsent))).all()
+        assert rows == []
+
+    own = await _grant(own_connection_id)
+    assert own.status_code == 201, own.text
+
+
+async def test_revoke_ring2_consent_on_another_familys_connection_is_403(
+    client: AsyncClient,
+    sessions: async_sessionmaker[AsyncSession],
+    seed: Seed,
+    stranger: Stranger,
+) -> None:
+    async with sessions() as session:
+        connection = await _foreign_connection(session, seed, stranger)
+        # The first row is the one the request below names (the caller's own
+        # profile on that connection), stored directly; the second is the
+        # sharer family's own consent.
+        consents = [
+            PersonalizationDisclosureConsent(
+                child_profile_id=profile_id,
+                family_connection_id=connection.id,
+                covered_slot_types=["pet_name"],
+                consent_accepted_at=datetime.now(UTC),
+                consent_policy_version="v1",
+                consent_signer_name=signer,
+                consent_ip="127.0.0.1",
+            )
+            for profile_id, signer in (
+                (seed.child_profile_id, "Guardian A"),
+                (stranger.child_profile_id, "Guardian C"),
+            )
+        ]
+        session.add_all(consents)
+        await session.commit()
+        consent_ids = [consent.id for consent in consents]
+        connection_id = connection.id
+
+    resp = await client.delete(
+        f"/api/v1/profiles/{seed.child_profile_id}/ring2-consent/{connection_id}",
+        headers=auth(seed.guardian_token),
+    )
+
+    assert resp.status_code == 403, resp.text
+    async with sessions() as session:
+        for consent_id in consent_ids:
+            row = await session.get(PersonalizationDisclosureConsent, consent_id)
+            assert row is not None
+            assert row.revoked_at is None
+
+
+@pytest.mark.parametrize("family", ["b", "c"])
+async def test_put_personalization_rejects_another_familys_sibling_profile(
+    client: AsyncClient,
+    sessions: async_sessionmaker[AsyncSession],
+    seed: Seed,
+    stranger: Stranger,
+    family: str,
+) -> None:
+    """A sibling slot may only name a profile in the caller's family."""
+    foreign_id = {"b": seed.other_child_profile_id, "c": stranger.child_profile_id}[
+        family
+    ]
+    async with sessions() as session:
+        sibling = ChildProfile(
+            family_id=seed.family_id, display_name="Own Sibling", age_band="10-13"
+        )
+        session.add(sibling)
+        session.add(
+            ChildProfilePersonalization(
+                child_profile_id=seed.child_profile_id,
+                slot_type="pet_name",
+                value_text="Biscuit",
+                ring1_enabled=True,
+            )
+        )
+        await session.commit()
+        sibling_id = sibling.id
+
+    def payload(value_profile_id: uuid.UUID) -> dict[str, object]:
+        return {
+            "real_name_ring1_enabled": False,
+            "real_name_ring2_enabled": False,
+            "slots": [
+                {
+                    "slot_type": "sibling_name",
+                    "value_profile_id": str(value_profile_id),
+                    "ring1_enabled": True,
+                    "ring2_enabled": False,
+                }
+            ],
+        }
+
+    url = f"/api/v1/profiles/{seed.child_profile_id}/personalization"
+    resp = await client.put(
+        url, json=payload(foreign_id), headers=auth(seed.guardian_token)
+    )
+
+    assert resp.status_code == 422, resp.text
+    async with sessions() as session:
+        rows = (await session.scalars(select(ChildProfilePersonalization))).all()
+        assert [(row.slot_type, row.value_text) for row in rows] == [
+            ("pet_name", "Biscuit")
+        ]
+
+    # Control: the same body naming an own-family profile is accepted.
+    own = await client.put(
+        url, json=payload(sibling_id), headers=auth(seed.guardian_token)
+    )
+    assert own.status_code == 200, own.text
 
 
 # ---------------------------------------------------------------------------
@@ -2565,3 +2744,24 @@ async def test_ring1_character_name_is_dropped_when_the_name_is_unsafe(
         f"an unsafe character name reached a ring-1 payload: {unsafe_name!r}"
     )
     assert unsafe_name not in resp.text
+
+
+async def test_receive_toggle_only_ever_touches_the_callers_family(
+    client: AsyncClient,
+    sessions: async_sessionmaker[AsyncSession],
+    seed: Seed,
+    stranger: Stranger,
+) -> None:
+    """The family receive switch is read and written for the caller alone."""
+    for token in (seed.other_guardian_token, stranger.guardian_token):
+        resp = await client.put(_RECEIVE, json={"enabled": False}, headers=auth(token))
+        assert resp.status_code == 200, resp.text
+
+    async with sessions() as session:
+        own = await session.get(Family, seed.family_id)
+        assert own is not None
+        assert own.personalization_receive_enabled is True
+
+    resp = await client.get(_RECEIVE, headers=auth(seed.guardian_token))
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"enabled": True}

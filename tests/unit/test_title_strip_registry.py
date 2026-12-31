@@ -34,7 +34,7 @@ import cyo_adventure.api.schemas as schemas
 # Response field names a storybook blob is projected into. See the module
 # docstring: this set is deliberately narrow and is the intended extension
 # point.
-_BLOB_TEXT_FIELDS = frozenset({"title", "body", "themes", "prose"})
+_BLOB_TEXT_FIELDS = frozenset({"title", "body", "themes", "prose", "storybook_title"})
 
 # Closed decision vocabulary. ``raw`` on its own is not accepted: a bare
 # "raw" lets a future developer silence a failing scan with one word and no
@@ -76,6 +76,7 @@ DECIDED: dict[tuple[str, str], str] = {
     ("SeriesNextBook", "title"): _STRIP,
     ("GuardianBookItem", "title"): _STRIP,
     ("GuardianBookItem", "themes"): _STRIP,
+    ("DeviceDownloadView", "storybook_title"): _STRIP,
     # --- raw: admin / reviewing-adult surfaces show markers deliberately ---
     ("ReviewQueueItem", "title"): _RAW_REVIEW_SURFACE,
     ("ReviewQueueItem", "themes"): _RAW_REVIEW_SURFACE,
@@ -155,6 +156,14 @@ ENFORCED: dict[tuple[str, str], tuple[str, str, str]] = {
         "cyo_adventure.api.assignments",
         "_guardian_book_item",
         "tests/unit/test_assignments_api_unit.py::test_themes_strip_sentinels",
+    ),
+    ("DeviceDownloadView", "storybook_title"): (
+        "cyo_adventure.api.offline_downloads",
+        "list_device_downloads",
+        (
+            "tests/integration/test_offline_downloads_api.py"
+            "::test_list_strips_sentinels_from_title"
+        ),
     ),
 }
 

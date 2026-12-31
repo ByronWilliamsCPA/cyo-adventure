@@ -27,7 +27,7 @@ from cyo_adventure.db.models import ChildProfile, Concept, Family, StoryRequest,
 from cyo_adventure.story_requests import service
 from cyo_adventure.story_requests.service import ApprovalConfirmation
 from cyo_adventure.storybook.models import AgeBand, Length, NarrativeStyle
-from tests.integration.conftest import Seed, auth
+from tests.integration.conftest import Seed, Stranger, auth
 
 if TYPE_CHECKING:
     from httpx import AsyncClient
@@ -595,3 +595,29 @@ async def test_budget_endpoint_admin_own_family(
     """An admin token also reads the (admin's own) family budget."""
     res = await client.get(_BUDGET, headers=auth(seed.admin_token))
     assert res.status_code == 200, res.text
+
+
+async def test_budget_endpoint_never_counts_or_lists_another_family(
+    client: AsyncClient,
+    sessions: async_sessionmaker[AsyncSession],
+    seed: Seed,
+    stranger: Stranger,
+) -> None:
+    """Spend and child rows come from the caller's own family only."""
+    async with sessions() as session:
+        await _seed_approved_request(
+            session,
+            family_id=seed.family_id,
+            profile_id=seed.child_profile_id,
+            approved_at=datetime.now(UTC),
+        )
+        await session.commit()
+
+    res = await client.get(_BUDGET, headers=auth(stranger.guardian_token))
+
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["spent_this_month"] == 0
+    assert [c["profile_id"] for c in body["children"]] == [
+        str(stranger.child_profile_id)
+    ]

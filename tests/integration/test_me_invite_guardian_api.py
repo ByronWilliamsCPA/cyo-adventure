@@ -330,6 +330,36 @@ async def test_guardian_invited_user_binds_to_awaiting_approval_not_active(
     assert me_resp.status_code == 401
 
 
+async def test_unmatched_email_does_not_join_the_inviting_family(
+    client: AsyncClient,
+    sessions: async_sessionmaker[AsyncSession],
+    seed: Seed,
+) -> None:
+    """A pending invite is only bound by a sign-up with the invited email."""
+    invite = await client.post(
+        _INVITE,
+        headers=auth(seed.guardian_token),
+        json={"email": "invited@example.com"},
+    )
+    assert invite.status_code == 201, invite.text
+    invited_user_id = cast("str", invite.json()["id"])
+
+    resp = await _onboard_as(
+        client, subject="uninvited-subject", email="someone-else@example.com"
+    )
+
+    assert resp.status_code == 201, resp.text
+    payload = cast("dict[str, object]", resp.json())
+    assert payload["created"] is True
+    assert payload["user_id"] != invited_user_id
+    assert payload["family_id"] != str(seed.family_id)
+
+    invited = await _load_user(sessions, invited_user_id)
+    assert invited is not None
+    assert invited.status == _GUARDIAN_INVITE_STATUS
+    assert invited.authn_subject != "uninvited-subject"
+
+
 async def test_guardian_invited_user_authenticates_only_after_admin_approval(
     client: AsyncClient, seed: Seed
 ) -> None:

@@ -44,7 +44,7 @@ from cyo_adventure.db.models import (
     User,
 )
 from cyo_adventure.erasure import ErasureTargets, build_purge_callback
-from tests.integration.conftest import Seed, auth
+from tests.integration.conftest import Seed, Stranger, auth
 
 if TYPE_CHECKING:
     from httpx import AsyncClient
@@ -827,3 +827,72 @@ async def test_delete_my_family_queues_external_erasure_for_covers_and_identity(
         cover_object_key(seed.storybook_id, seed.version, "abc123")
     ]
     assert sorted(deleted_subjects) == ["admin-a", "dual-a", "guardian-a"]
+
+
+async def test_export_my_family_holds_only_the_callers_family(
+    client: AsyncClient,
+    sessions: async_sessionmaker[AsyncSession],
+    seed: Seed,
+    stranger: Stranger,
+) -> None:
+    """Neither family's export names the other's family, child, or book."""
+    await _populate_child_linked_rows(sessions, seed)
+    await _populate_family_owned_rows(sessions, seed)
+
+    third = await client.get("/api/v1/me/export", headers=auth(stranger.guardian_token))
+    assert third.status_code == 200, third.text
+    assert third.json()["family"]["id"] == str(stranger.family_id)
+    for foreign in (
+        str(seed.family_id),
+        str(seed.child_profile_id),
+        seed.storybook_id,
+        "a story about dragons",
+    ):
+        assert foreign not in third.text
+
+    own = await client.get("/api/v1/me/export", headers=auth(seed.guardian_token))
+    assert own.status_code == 200, own.text
+    assert str(seed.child_profile_id) in own.text
+    assert str(stranger.family_id) not in own.text
+    assert str(stranger.child_profile_id) not in own.text
+
+
+async def test_delete_my_family_leaves_other_families_untouched(
+    client: AsyncClient,
+    sessions: async_sessionmaker[AsyncSession],
+    seed: Seed,
+    stranger: Stranger,
+) -> None:
+    """One family deleting itself removes nothing that another family owns."""
+    await _populate_child_linked_rows(sessions, seed)
+    await _populate_family_owned_rows(sessions, seed)
+
+    resp = await client.delete(
+        "/api/v1/me/family", headers=auth(stranger.guardian_token)
+    )
+    assert resp.status_code == 204, resp.text
+
+    async with sessions() as s:
+        assert (await s.get(ChildProfile, stranger.child_profile_id)) is None
+        assert (await s.get(ChildProfile, seed.child_profile_id)) is not None
+        assert (await s.get(Storybook, seed.storybook_id)) is not None
+        assert (
+            await s.scalar(select(User).where(User.family_id == seed.family_id))
+        ) is not None
+        assert (
+            await s.scalar(
+                select(ReadingState).where(
+                    ReadingState.child_profile_id == seed.child_profile_id
+                )
+            )
+        ) is not None
+        assert (
+            await s.scalar(
+                select(StoryRequest).where(StoryRequest.family_id == seed.family_id)
+            )
+        ) is not None
+        assert (
+            await s.scalar(
+                select(DeviceGrant).where(DeviceGrant.family_id == seed.family_id)
+            )
+        ) is not None

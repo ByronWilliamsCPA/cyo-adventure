@@ -376,6 +376,22 @@ def _reset_rate_limiter() -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_moderation_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run integration tests without an OpenAI moderation key.
+
+    With no key the classifier stage makes no outbound call, so a developer's
+    exported ``OPENAI_API_KEY`` never sends test text to the real API. The
+    environment variable is removed too, for tests that build their own
+    ``Settings()``. A test that needs a key sets its own value, which applies
+    after this fixture.
+    """
+    from cyo_adventure.core.config import settings
+
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(settings, "openai_api_key", None)
+
+
+@pytest.fixture(autouse=True)
 def _child_session_secret(monkeypatch: pytest.MonkeyPatch) -> None:
     """Configure a child-session signing secret on the shared app singleton.
 
