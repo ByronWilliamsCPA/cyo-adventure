@@ -54,7 +54,7 @@ jobs:
     # required reviewers, a firewall that lets the runner reach only the
     # Supavisor pooler port, and no pull_request triggers anywhere in this file.
     # #VERIFY: ADR-032 Amendment B2. Before relying on this job, confirm the
-    # runner group lists exactly the two staging workflows and that a workflow
+    # runner group lists only the staging workflows and that a workflow
     # not on the list requesting `cyo-staging` stays queued.
     runs-on: [self-hosted, linux, cyo-staging]
     timeout-minutes: 10

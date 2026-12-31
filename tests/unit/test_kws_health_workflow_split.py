@@ -90,6 +90,10 @@ def test_a_probe_no_runner_picks_up_still_alerts() -> None:
         ('{"checks":{}}', 0, 1, "missing"),
         ('{"checks":{"kws_verification":{"state":"surprise"}}}', 0, 1, "surprise"),
         ("", 22, 1, "unreachable"),
+        # A 200 that is not a readiness answer must still name its outcome.
+        ("<html>sign in</html>", 0, 1, "unparseable"),
+        ("", 0, 1, "unparseable"),
+        ("[]", 0, 1, "unparseable"),
     ],
 )
 def test_the_staging_probe_classifies_each_readiness_answer(

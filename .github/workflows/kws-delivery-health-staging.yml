@@ -42,6 +42,13 @@ jobs:
     # holds no token permission.
     # #VERIFY: the runner group's selected_workflows names
     # kws-delivery-health-staging.yml@refs/heads/main.
+    #
+    # #CRITICAL: timing: the `staging` Environment must not require reviewers.
+    # A scheduled run would then wait for approval, `alert` would not start,
+    # and a dead staging leg would look like a quiet one.
+    # #VERIFY: `gh api repos/{owner}/{repo}/environments/staging` lists no
+    # `required_reviewers` rule. If one is added, move this probe to an
+    # Environment without it.
     runs-on: [self-hosted, linux, cyo-staging]
     timeout-minutes: 10
     environment: staging
@@ -78,6 +85,18 @@ jobs:
             echo "::error::staging: /api/v1/health/ready was unreachable or returned a" \
                  "non-2xx status. That is a readiness 503 (the database check gates the" \
                  "status code) or an ingress problem; it says nothing about KWS."
+            exit 1
+          fi
+
+          # A 200 from something other than readiness (a sign-in page, an empty
+          # body) says nothing about KWS, but it still has to name an outcome.
+          # `jq` exits 0 on empty input, so test the result and not only the
+          # exit status.
+          kind=$(printf '%s' "${body}" | jq -r '.checks | type' 2>/dev/null) || kind=""
+          if [ "${kind}" != "object" ]; then
+            record unparseable "the response was not a readiness answer"
+            echo "::error::staging: /api/v1/health/ready answered, but not with readiness" \
+                 "JSON. Check what is serving that address."
             exit 1
           fi
 

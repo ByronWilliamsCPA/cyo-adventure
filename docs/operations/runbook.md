@@ -1131,7 +1131,11 @@ known gap only teaches people to ignore the marker. The state is still recorded 
 the alert table, and the grace expires by itself rather than needing anyone to flip it back. Redeploying
 production before that date is what actually closes it.
 
-The two probe legs deliberately name different GitHub environments: `staging` (which holds
+The staging probe can also report `unparseable`: the address answered, but not with readiness JSON
+(a sign-in page or an empty body, for example). It says nothing about KWS. Check what the runner
+gets back from `E2E_STAGING_BASE_URL`.
+
+The two probes deliberately name different GitHub environments: `staging` (which holds
 `E2E_STAGING_BASE_URL`) and `production-e2e` (which holds nothing this workflow needs). The
 production leg must NOT name the `production` environment: its required-reviewer rule parks a
 scheduled run in `waiting` indefinitely instead of failing, so the alert job's `if: failure()` never

@@ -623,7 +623,8 @@ they run so that non-prod keeps the same shape as the official reference, as Dec
   repository that can reach the runner's group may request the label. This supersedes the
   Trade-offs wording that restricted the runner "by label". The restrictions that do hold are:
   1. an organization **runner group** limited to this repository and to the two workflow files
-     above (`restricted_to_workflows` with `selected_workflows`);
+     above plus `kws-delivery-health-staging.yml`, a read-only health probe that uses no database
+     credential (`restricted_to_workflows` with `selected_workflows`);
   2. **ephemeral** runners, so no job inherits the workspace, credentials or tooling of a
      previous one;
   3. the **`staging` Environment** with required reviewers, so a run does not start without
@@ -638,7 +639,7 @@ they run so that non-prod keeps the same shape as the official reference, as Dec
   This is acceptable only because the path is a firewalled LAN segment; it is not a pattern for
   any route that leaves it.
 - **#CRITICAL**: the runner executes repository workflow code with network access to the
-  non-prod database. **#VERIFY**: the runner group lists exactly the two workflow files and this
+  non-prod database. **#VERIFY**: the runner group lists exactly those three workflow files and this
   repository; the runner registers with `--ephemeral`; the `staging` Environment shows required
   reviewers; a workflow not on the list that requests `cyo-staging` is left queued.
 
