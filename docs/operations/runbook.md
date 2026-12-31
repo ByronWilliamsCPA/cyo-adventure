@@ -1054,8 +1054,11 @@ labels their findings distinctly so triage does not have to guess which scan pro
 ### 7.1 KWS parent-verification delivery health
 
 **`.github/workflows/kws-delivery-health.yml`** ("KWS delivery health", marker `[kws-delivery-health]`,
-label `ci-failure`) runs every 6 hours (05:00, 11:00, 17:00, 23:00 UTC) against both staging and
-production. It is worth calling out separately because of what it watches and why nothing else can.
+label `ci-failure`) runs every 6 hours (05:00, 11:00, 17:00, 23:00 UTC) against production, and
+**`.github/workflows/kws-delivery-health-staging.yml`** (marker `[kws-staging-health]`) runs on the
+same slots against staging. Staging is reachable only on the LAN, so its probe runs on the homelab
+self-hosted runner; the org runner group must list that file. If no runner picks the job up, GitHub
+ends it after 24 hours and the workflow files its issue then. It is worth calling out separately because of what it watches and why nothing else can.
 
 On 2026-08-09 a Cloudflare custom rule blocked four KWS webhook retries at the edge. The origin
 logged zero POSTs, so every log-derived view of that outage read exactly like "the vendor never sent

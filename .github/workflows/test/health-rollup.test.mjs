@@ -1322,6 +1322,7 @@ describe('the fleet claims in the rollup workflow are true of the real fleet', (
     'twenty-eight': 28,
     'twenty-nine': 29,
     thirty: 30,
+    'thirty-one': 31,
   }
 
   /**
