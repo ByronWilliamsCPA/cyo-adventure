@@ -628,10 +628,12 @@ they run so that non-prod keeps the same shape as the official reference, as Dec
   2. **ephemeral** runners, so no job inherits the workspace, credentials or tooling of a
      previous one;
   3. the **`staging` Environment** with required reviewers, so a run does not start without
-     approval and the staging secrets are released only to approved runs;
-  4. **no fork PR triggers**: both workflows trigger only on `push` to `main`,
-     `workflow_dispatch` and (E2E only) `schedule`, never `pull_request` or
-     `pull_request_target`;
+     approval and the staging secrets are released only to approved runs. Reviewers would also hold
+     each scheduled health probe for approval with nothing to alert, so move that probe off this
+     Environment before adding them;
+  4. **no fork PR triggers**: the migration and E2E workflows trigger only on `push` to `main`,
+     `workflow_dispatch` and (E2E only) `schedule`, the health probe only on `schedule` and
+     `workflow_dispatch`, and none on `pull_request` or `pull_request_target`;
   5. a **firewall rule** that lets the runner reach only the Supavisor pooler port on the stack,
      not Postgres directly, the gateway admin surface or other homelab hosts beyond what the
      jobs need.
@@ -640,8 +642,9 @@ they run so that non-prod keeps the same shape as the official reference, as Dec
   any route that leaves it.
 - **#CRITICAL**: the runner executes repository workflow code with network access to the
   non-prod database. **#VERIFY**: the runner group lists exactly those three workflow files and this
-  repository; the runner registers with `--ephemeral`; the `staging` Environment shows required
-  reviewers; a workflow not on the list that requests `cyo-staging` is left queued.
+  repository; the runner registers with `--ephemeral`; the `staging` Environment gains required
+  reviewers only after the health probe has moved off it (item 3); a workflow not on the list that
+  requests `cyo-staging` is left queued.
 
 ### B3. GoTrue signs asymmetric JWTs under a fixed issuer
 
