@@ -91,7 +91,7 @@ jobs:
     name: Container Security Scan
     needs: detect-release-pr
     if: needs.detect-release-pr.outputs.release_pr != 'true'
-    uses: ByronWilliamsCPA/.github/.github/workflows/python-container-security.yml@b7c661ec3bfeb04370ce3a9c748bd8c4e93bfe89  # v10.1.9
+    uses: ByronWilliamsCPA/.github/.github/workflows/python-container-security.yml@3a71395bfe98f9d1a13e90fc91841eee0adbb625  # v12.1.13
     with:
       dockerfile-path: 'Dockerfile'
       build-context: '.'
