@@ -4401,14 +4401,17 @@ they run so that non-prod keeps the same shape as the official reference, as Dec
   repository that can reach the runner's group may request the label. This supersedes the
   Trade-offs wording that restricted the runner "by label". The restrictions that do hold are:</li>
 <li>an organization <strong>runner group</strong> limited to this repository and to the two workflow files
-     above (<code>restricted_to_workflows</code> with <code>selected_workflows</code>);</li>
+     above plus <code>kws-delivery-health-staging.yml</code>, a read-only health probe that uses no database
+     credential (<code>restricted_to_workflows</code> with <code>selected_workflows</code>);</li>
 <li><strong>ephemeral</strong> runners, so no job inherits the workspace, credentials or tooling of a
      previous one;</li>
 <li>the <strong><code>staging</code> Environment</strong> with required reviewers, so a run does not start without
-     approval and the staging secrets are released only to approved runs;</li>
-<li><strong>no fork PR triggers</strong>: both workflows trigger only on <code>push</code> to <code>main</code>,
-     <code>workflow_dispatch</code> and (E2E only) <code>schedule</code>, never <code>pull_request</code> or
-     <code>pull_request_target</code>;</li>
+     approval and the staging secrets are released only to approved runs. Reviewers would also hold
+     each scheduled health probe for approval with nothing to alert, so move that probe off this
+     Environment before adding them;</li>
+<li><strong>no fork PR triggers</strong>: the migration and E2E workflows trigger only on <code>push</code> to <code>main</code>,
+     <code>workflow_dispatch</code> and (E2E only) <code>schedule</code>, the health probe only on <code>schedule</code> and
+     <code>workflow_dispatch</code>, and none on <code>pull_request</code> or <code>pull_request_target</code>;</li>
 <li>a <strong>firewall rule</strong> that lets the runner reach only the Supavisor pooler port on the stack,
      not Postgres directly, the gateway admin surface or other homelab hosts beyond what the
      jobs need.</li>
@@ -4416,9 +4419,10 @@ they run so that non-prod keeps the same shape as the official reference, as Dec
   This is acceptable only because the path is a firewalled LAN segment; it is not a pattern for
   any route that leaves it.</li>
 <li><strong>#CRITICAL</strong>: the runner executes repository workflow code with network access to the
-  non-prod database. <strong>#VERIFY</strong>: the runner group lists exactly the two workflow files and this
-  repository; the runner registers with <code>--ephemeral</code>; the <code>staging</code> Environment shows required
-  reviewers; a workflow not on the list that requests <code>cyo-staging</code> is left queued.</li>
+  non-prod database. <strong>#VERIFY</strong>: the runner group lists exactly those three workflow files and this
+  repository; the runner registers with <code>--ephemeral</code>; the <code>staging</code> Environment gains required
+  reviewers only after the health probe has moved off it (item 3); a workflow not on the list that
+  requests <code>cyo-staging</code> is left queued.</li>
 </ul>
 <h3 id="b3-gotrue-signs-asymmetric-jwts-under-a-fixed-issuer">B3. GoTrue signs asymmetric JWTs under a fixed issuer<a class="headerlink" href="#b3-gotrue-signs-asymmetric-jwts-under-a-fixed-issuer" title="Permanent link">&para;</a></h3>
 <p>GoTrue signs ES256 or RS256 through <code>GOTRUE_JWT_KEYS</code> (a JWK set; the private key is a secret in
@@ -4479,7 +4483,7 @@ Affected, item 3).</p>
     <span class="md-icon" title="Last update">
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M21 13.1c-.1 0-.3.1-.4.2l-1 1 2.1 2.1 1-1c.2-.2.2-.6 0-.8l-1.3-1.3c-.1-.1-.2-.2-.4-.2m-1.9 1.8-6.1 6V23h2.1l6.1-6.1zM12.5 7v5.2l4 2.4-1 1L11 13V7zM11 21.9c-5.1-.5-9-4.8-9-9.9C2 6.5 6.5 2 12 2c5.3 0 9.6 4.1 10 9.3-.3-.1-.6-.2-1-.2s-.7.1-1 .2C19.6 7.2 16.2 4 12 4c-4.4 0-8 3.6-8 8 0 4.1 3.1 7.5 7.1 7.9l-.1.2z"/></svg>
     </span>
-    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-date" title="December 8, 2026 05:48:34 UTC">December 8, 2026</span>
+    <span class="git-revision-date-localized-plugin git-revision-date-localized-plugin-date" title="January 2, 2027 02:40:56 UTC">January 2, 2027</span>
   </span>
 
     
