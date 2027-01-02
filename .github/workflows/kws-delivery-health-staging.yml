@@ -1,0 +1,238 @@
+# Staging half of the KWS parent-verification delivery probe. The reasoning for
+# the probe itself (why a scheduled read of /api/v1/health/ready, and why it
+# holds no database credential) is in kws-delivery-health.yml's header.
+#
+# Why staging has its own file: staging is reachable only on the LAN, so this
+# probe runs on the homelab self-hosted runner. In one workflow with production,
+# the shared `alert` job would `needs:` a job that stays queued while the runner
+# is offline, so a production failure would not file its issue during a homelab
+# outage. Keep the two files separate.
+#
+# Secret (`staging` environment): E2E_STAGING_BASE_URL. With no value the probe
+# records `no-base-url`, passes, and leaves any open tracking issue open.
+#
+# Security note: no step interpolates a `github.event.*` value into a `run:`
+# block, and the secret reaches the shell through `env:`.
+name: KWS delivery health (staging)
+
+on:
+  schedule:
+    # Same slots as the production probe (kws-delivery-health.yml).
+    - cron: "0 5,11,17,23 * * *"
+  workflow_dispatch: {}
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  # #CRITICAL: timing: must stay false. GitHub ends a job that has been queued
+  # for 24h, and that is what raises the alert when no runner picks it up.
+  # `true` would let the next run, 6h later, cancel the queued one first, and
+  # an offline runner would then leave staging unwatched with no issue filed.
+  # #VERIFY: tests/unit/test_kws_health_workflow_split.py pins this value.
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    name: Probe staging
+    # #CRITICAL: security: a self-hosted runner executes this repository's
+    # workflow code with LAN access. The org runner group must list this file
+    # (restricted_to_workflows) before it can run at all (ADR-032 Amendment B2).
+    # This file has no pull_request trigger and must not gain one, and this job
+    # holds no token permission.
+    # #VERIFY: the runner group's selected_workflows names
+    # kws-delivery-health-staging.yml@refs/heads/main.
+    #
+    # #CRITICAL: timing: the `staging` Environment must not require reviewers.
+    # A scheduled run would then wait for approval, `alert` would not start,
+    # and a dead staging leg would look like a quiet one.
+    # #VERIFY: `gh api repos/{owner}/{repo}/environments/staging` lists no
+    # `required_reviewers` rule. If one is added, move this probe to an
+    # Environment without it.
+    runs-on: [self-hosted, linux, cyo-staging]
+    timeout-minutes: 10
+    environment: staging
+    permissions: {}
+    outputs:
+      state: ${{ steps.probe.outputs.state }}
+      detail: ${{ steps.probe.outputs.detail }}
+    steps:
+      # No step-security/harden-runner here: it needs privileges an ephemeral
+      # self-hosted runner does not grant. The runner's firewall is the egress
+      # control, as in e2e-staging.yml.
+      - name: Read the readiness check
+        id: probe
+        env:
+          BASE_URL: ${{ secrets.E2E_STAGING_BASE_URL }}
+        run: |
+          set -euo pipefail
+
+          # Written before every exit, so the alert job can name the outcome
+          # without anybody opening the log.
+          record() {
+            printf 'state=%s\ndetail=%s\n' "$1" "${2:-}" >> "${GITHUB_OUTPUT}"
+          }
+
+          if [ -z "${BASE_URL}" ]; then
+            record no-base-url "no base URL configured"
+            echo "::notice::staging: no base URL configured, nothing probed."
+            exit 0
+          fi
+
+          if ! body=$(curl -fsS --max-time 30 --retry 3 --retry-delay 5 \
+                        "${BASE_URL}/api/v1/health/ready"); then
+            record unreachable "readiness was unreachable or non-2xx"
+            echo "::error::staging: /api/v1/health/ready was unreachable or returned a" \
+                 "non-2xx status. That is a readiness 503 (the database check gates the" \
+                 "status code) or an ingress problem; it says nothing about KWS."
+            exit 1
+          fi
+
+          # A 200 from something other than readiness (a sign-in page, an empty
+          # body) says nothing about KWS, but it still has to name an outcome.
+          # `jq` exits 0 on empty input, so test the result and not only the
+          # exit status.
+          kind=$(printf '%s' "${body}" | jq -r '.checks | type' 2>/dev/null) || kind=""
+          if [ "${kind}" != "object" ]; then
+            record unparseable "the response was not a readiness answer"
+            echo "::error::staging: /api/v1/health/ready answered, but not with readiness" \
+                 "JSON. Check what is serving that address."
+            exit 1
+          fi
+
+          # Newlines are stripped so a response cannot write extra output keys.
+          state=$(printf '%s' "${body}" | jq -r '.checks.kws_verification.state // "missing"' | tr -d '\r\n')
+          detail=$(printf '%s' "${body}" | jq -r '.checks.kws_verification.error // ""' | tr -d '\r\n')
+
+          record "${state}" "${detail}"
+
+          # The meaning of each state is documented on the production probe in
+          # kws-delivery-health.yml.
+          case "${state}" in
+            ok)
+              echo "::notice::staging: KWS deliveries are still resolving."
+              ;;
+            unconfigured)
+              echo "::notice::staging: KWS verification is switched off here; nothing to probe."
+              ;;
+            degraded)
+              echo "::error::staging: KWS deliveries appear to have STOPPED. ${detail}"
+              exit 1
+              ;;
+            unknown)
+              echo "::error::staging: the kws_verification check could not run, so the" \
+                   "delivery signal is UNMEASURED. Triage the database first; see" \
+                   "runbook section 7.1. ${detail}"
+              exit 1
+              ;;
+            missing)
+              echo "::error::staging: the readiness response carries no kws_verification" \
+                   "check at all; nothing is watching the inbound leg."
+              exit 1
+              ;;
+            *)
+              echo "::error::staging: unrecognised kws_verification state '${state}'."
+              exit 1
+              ;;
+          esac
+
+  alert:
+    name: Alert on failure
+    needs: probe
+    # `cancelled` is included because a probe no runner picked up within 24h
+    # can end that way, and `failure()` is false for it.
+    if: >-
+      always() && (needs.probe.result == 'failure' ||
+      (needs.probe.result == 'cancelled' && github.event_name == 'schedule'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+
+      - name: Check out the shared alerting action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/actions/ci-failure-issue
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Compose the issue body
+        id: compose
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          STATE: ${{ needs.probe.outputs.state }}
+          DETAIL: ${{ needs.probe.outputs.detail }}
+        with:
+          result-encoding: string
+          script: |
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`
+            const today = new Date().toISOString().slice(0, 10)
+            const state = process.env.STATE
+            const detail = (process.env.DETAIL || '(none)').replace(/\|/g, '\\|')
+            const outcome = state
+              ? ['| State | Detail |', '| --- | --- |', `| \`${state}\` | ${detail} |`]
+              : [
+                  'The probe reported no state. Either no homelab runner picked the job up',
+                  'within 24h (check the `cyo-github-runner` container and the org runner',
+                  'group), or the probe stopped before it could read the response.',
+                ]
+
+            return [
+              'The scheduled `KWS delivery health (staging)` workflow',
+              '(`.github/workflows/kws-delivery-health-staging.yml`) failed.',
+              '',
+              ...outcome,
+              '',
+              'Triage by state: `docs/operations/runbook.md` section 7.1.',
+              '',
+              `This run: ${runUrl}`,
+              `Date: ${today}`,
+              '',
+              'This issue accumulates one comment per failing run and closes itself',
+              'once a scheduled run succeeds; the next failure opens a fresh issue.',
+            ].join('\n')
+
+      - name: File or comment on the pinned issue
+        uses: ./.github/actions/ci-failure-issue
+        with:
+          marker: '[kws-staging-health]'
+          summary: KWS delivery health failing on staging
+          body: ${{ steps.compose.outputs.result }}
+          comment-body: ${{ steps.compose.outputs.result }}
+
+  resolve:
+    name: Resolve the tracking issue
+    needs: probe
+    # A passing probe is not always a measurement (`no-base-url` passes), so the
+    # states that close the issue are listed, not the ones that keep it open.
+    # Schedule only: a manual run does not show that the schedule is alive.
+    if: >-
+      needs.probe.result == 'success' && github.event_name == 'schedule' &&
+      (needs.probe.outputs.state == 'ok' || needs.probe.outputs.state == 'unconfigured')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+
+      - name: Check out the shared alerting action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/actions/ci-failure-issue
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Close the pinned issue
+        uses: ./.github/actions/ci-failure-issue
+        with:
+          marker: '[kws-staging-health]'
+          mode: resolve

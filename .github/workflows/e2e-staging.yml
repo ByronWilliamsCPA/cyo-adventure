@@ -37,8 +37,8 @@ jobs:
     # with selected_workflows), ephemeral runners, the `staging` Environment's
     # required reviewers and the runner firewall do (ADR-032 Amendment B2). This
     # file has no pull_request trigger and must not gain one.
-    # #VERIFY: confirm the runner group lists this file and supabase-staging.yml
-    # only, and that a workflow not on the list requesting `cyo-staging` stays
+    # #VERIFY: confirm the runner group lists this file, supabase-staging.yml and
+    # kws-delivery-health-staging.yml only, and that a workflow not on the list requesting `cyo-staging` stays
     # queued.
     runs-on: [self-hosted, linux, cyo-staging]
     # Sized against the tier's unit arithmetic in

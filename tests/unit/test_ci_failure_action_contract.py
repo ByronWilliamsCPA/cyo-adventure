@@ -253,6 +253,7 @@ MANUAL_RUN_EXEMPT: dict[str, str] = {
 # green, and the protection gone. That deletion is what this mapping catches.
 MEASUREMENT_GATED_RESOLVES: dict[str, str] = {
     "kws-delivery-health.yml::resolve": "steps.measured.outputs.measured",
+    "kws-delivery-health-staging.yml::resolve": "needs.probe.outputs.state == 'ok'",
 }
 
 

@@ -22,12 +22,14 @@
 # through `env:` rather than through `run:` interpolation.
 #
 # ---------------------------------------------------------------------------
-# Secrets (both environment-scoped, both already used by the e2e tiers):
+# This file probes PRODUCTION only, on a GitHub-hosted runner. Staging is
+# reachable only on the LAN and is probed by kws-delivery-health-staging.yml on
+# the homelab self-hosted runner. They are separate files so that this alert
+# never waits on a homelab machine.
+# ---------------------------------------------------------------------------
+# Secret:
 # ---------------------------------------------------------------------------
 #
-#   E2E_STAGING_BASE_URL   (`staging` environment) Staging origin. No literal
-#                          fallback exists, so an absent secret SKIPS the
-#                          staging leg with a visible notice.
 #   E2E_PROD_BASE_URL      Optional, and as of 2026-08-10 defined in NO
 #                          environment, which is why the production leg can
 #                          name `production-e2e` (an environment holding
@@ -82,12 +84,11 @@ jobs:
     # protection rule, and a scheduled job that names it parks in `waiting`
     # indefinitely rather than failing, so `if: failure()` never fires and the
     # entire alert path deadlocks silently. e2e-prod.yml hit exactly this and
-    # is why `production-e2e` exists: same reasoning, same remedy. Staging
-    # genuinely needs its environment, because E2E_STAGING_BASE_URL lives
-    # nowhere else; the production leg needs no environment-scoped secret at
+    # is why `production-e2e` exists: same reasoning, same remedy.
+    # The production leg needs no environment-scoped secret at
     # all (E2E_PROD_BASE_URL is defined in no environment and the literal
     # fallback below is what production actually uses), so it is pointed at
-    # the unprotected environment purely to keep the two legs symmetric.
+    # the unprotected environment.
     # #VERIFY: before adding any environment to this workflow, check its
     # protection rules with
     # `gh api repos/{owner}/{repo}/environments/{name}`; a required_reviewers
@@ -96,15 +97,12 @@ jobs:
     environment: ${{ matrix.environment }}
     permissions: {}
     strategy:
-      # One tier must not mask the other: as of 2026-08-10 KWS is wired on
-      # staging (Test environment) only, so a matrix that stopped at the first
-      # failure could report on the tier that has nothing configured and never
-      # reach the one that does.
+      # A single-leg matrix, kept so the tier name still labels the outcome
+      # artifact and the resolve job's tier count stays checked by
+      # tests/unit/test_ci_failure_action_contract.py.
       fail-fast: false
       matrix:
         include:
-          - tier: staging
-            environment: staging
           - tier: production
             environment: production-e2e
     steps:
@@ -117,19 +115,6 @@ jobs:
         id: probe
         env:
           TIER: ${{ matrix.tier }}
-          # Both secrets are passed through and the tier is selected in shell,
-          # deliberately, rather than with a `matrix.tier == 'staging' && A ||
-          # B` expression. GitHub's `&&`/`||` are value-returning, not boolean:
-          # when the left operand is truthy but A is an EMPTY string, the
-          # expression falls through to B. So the ternary form silently hands
-          # the STAGING leg the PRODUCTION URL the moment
-          # E2E_STAGING_BASE_URL is unset, renamed, or scoped to an
-          # environment this job did not name. The probe then reports
-          # production's health under the staging tier and the `-z` guard
-          # below can never fire, which is the worst failure a monitor has:
-          # confidently green about a tier nobody looked at.
-          STAGING_BASE_URL: ${{ secrets.E2E_STAGING_BASE_URL }}
-          # Staging has no public literal to fall back to; production does.
           PROD_BASE_URL: ${{ secrets.E2E_PROD_BASE_URL }}
           PROD_FALLBACK_URL: https://cyo.williamshome.family
           # Until when a `missing` check on production is a notice rather than
@@ -145,35 +130,19 @@ jobs:
           # of forgetting is a monitoring gap that looks exactly like health.
           # After this date the grace expires by itself and production goes
           # back to failing on `missing`, which is the permanent behaviour.
-          # Staging is never granted the grace: it is deployed from main and
-          # is where the check is meant to be live already.
           PROD_MISSING_GRACE_UNTIL: "2026-09-10"
         run: |
           set -euo pipefail
 
           # One line, written before every exit, so the alert job can name the
           # tier and the outcome without anybody opening the log. Without this
-          # the issue can only say "something failed": `fail-fast: false` means
-          # either leg can be the failing one, and the alert job runs once for
-          # both, so it has no way to tell them apart from `needs.probe` alone.
+          # the issue can only say "something failed", because `needs.probe`
+          # carries a result and no state.
           record() {
             printf '%s\t%s\t%s\n' "${TIER}" "$1" "${2:-}" > "outcome-${TIER}.tsv"
           }
 
-          # No cross-tier fallback: staging resolves to staging's secret or to
-          # nothing at all, so an unset secret reaches the skip branch below
-          # instead of quietly probing the other tier.
-          if [ "${TIER}" = "staging" ]; then
-            BASE_URL="${STAGING_BASE_URL}"
-          else
-            BASE_URL="${PROD_BASE_URL:-${PROD_FALLBACK_URL}}"
-          fi
-
-          if [ -z "${BASE_URL}" ]; then
-            record no-base-url "no base URL configured"
-            echo "::notice::${TIER}: no base URL configured, nothing probed."
-            exit 0
-          fi
+          BASE_URL="${PROD_BASE_URL:-${PROD_FALLBACK_URL}}"
 
           # Canonical /api/v1 path, not the un-prefixed loopback alias, which
           # nginx answers with 404 from outside the container (UW-L04).
@@ -306,10 +275,9 @@ jobs:
             const today = new Date().toISOString().slice(0, 10)
 
             // Which tier, in which state. Without this both the new issue and
-            // every repeat comment say only "the probe failed", which for a
-            // two-tier matrix is the one thing a responder cannot act on: the
-            // triage steps below diverge completely by state, and the tiers
-            // have different expected states while production is unwired.
+            // every repeat comment say only "the probe failed", which a
+            // responder cannot act on: the triage steps below diverge
+            // completely by state.
             let summary = '_No tier reported an outcome; read the job log._'
             try {
               const rows = fs
@@ -421,11 +389,11 @@ jobs:
           merge-multiple: true
 
       # #CRITICAL data integrity: `probe` exiting 0 does NOT mean a tier was measured.
-      # Two of its branches record an outcome and `exit 0` having probed nothing: an
-      # absent base URL (`no-base-url`) and, inside the dated production grace, an
-      # absent readiness check (`missing`). Before this workflow could close its own
-      # issue that was harmless, because nothing closed anything. Now a green schedule
-      # in either state would close a LIVE KWS outage without re-checking it, which is
+      # Inside the dated production grace, an absent readiness check (`missing`)
+      # records an outcome and `exit 0` having measured nothing. Before this workflow
+      # could close its own issue that was harmless, because nothing closed anything.
+      # Now a green schedule in that state would close a LIVE KWS outage without
+      # re-checking it, which is
       # the same laundering the `unknown` state was carefully worded to avoid.
       # #VERIFY the gate below is a WHITELIST of states that prove a measurement
       # happened, not a blacklist of bad ones: a soft-pass state added to the probe
@@ -438,7 +406,7 @@ jobs:
           # the count is checked rather than assumed. Kept honest by
           # `tests/unit/test_ci_failure_action_contract.py`, which fails if this
           # stops matching the matrix.
-          EXPECTED_TIERS: '2'
+          EXPECTED_TIERS: '1'
         run: |
           set -euo pipefail
           measured_states='ok unconfigured'
